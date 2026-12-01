@@ -26,6 +26,11 @@ master.key
 /web/node_modules/
 /web/.vite/
 
+# Docs (VitePress)
+/docs/node_modules/
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/
+
 # Editor / OS
 .DS_Store
 Thumbs.db

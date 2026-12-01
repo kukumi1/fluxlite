@@ -10,9 +10,9 @@ Go 单二进制内嵌前端，集 Realm 多跳中转、sing-box 用户节点管�
 [![License](https://img.shields.io/github/license/kukumi1/fluxlite?style=flat-square&color=2563eb)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![React](https://img.shields.io/badge/React-19%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=111827)](web/package.json)
-[![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md#数据模型)
+[![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://kukumi1.github.io/fluxlite/ARCHITECTURE#数据模型)
 
-[✨ 核心特性](#-核心特性) · [🧩 能力支持](#-能力与协议支持) · [🚀 快速部署](#-快速部署) · [📚 文档导航](#-文档导航) · [📦 下载发布](https://github.com/kukumi1/fluxlite/releases)
+[📖 使用文档](https://kukumi1.github.io/fluxlite/) · [✨ 核心特性](#-核心特性) · [🧩 能力支持](#-能力与协议支持) · [🚀 快速部署](#-快速部署) · [📚 文档导航](#-文档导航) · [📦 下载发布](https://github.com/kukumi1/fluxlite/releases)
 
 </div>
 
@@ -108,9 +108,11 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 
 ## 📚 文档导航
 
-- **架构与规划**：[架构说明](docs/ARCHITECTURE.md)（[全景与模块](docs/ARCHITECTURE.md#全景) · [生命周期与幂等](docs/ARCHITECTURE.md#一条链路的生命周期) · [设计决策](docs/ARCHITECTURE.md#几个决策的由来) · [数据模型](docs/ARCHITECTURE.md#数据模型)） · [路线图与限制](docs/ROADMAP.md)（[已知限制](docs/ROADMAP.md#已知限制) · [后续计划](docs/ROADMAP.md#接下来)）
-- **运维与排障**：[运维手册](docs/OPERATIONS.md)（[端口池](docs/OPERATIONS.md#端口池) · [IPv6 入口](docs/OPERATIONS.md#ipv6-入口) · [升级面板](docs/OPERATIONS.md#升级面板) · [备份与恢复](docs/OPERATIONS.md#备份与恢复) · [账号与恢复](docs/OPERATIONS.md#账号) · [流量统计与额度](docs/OPERATIONS.md#流量统计) · [故障排查](docs/OPERATIONS.md#故障排查)）
-- **节点、订阅与通知**：[sing-box 用户节点](docs/SINGBOX.md)（[隔离方式](docs/SINGBOX.md#隔离方式) · [流量额度与限速](docs/SINGBOX.md#流量额度) · [外部节点接管](docs/SINGBOX.md#外部节点扫描)） · [节点订阅](docs/SUBSCRIPTIONS.md)（[创建与独占](docs/SUBSCRIPTIONS.md#创建与独占) · [格式兼容](docs/SUBSCRIPTIONS.md#格式兼容)） · [Telegram 管理入口](docs/TELEGRAM.md)（[配置与绑定](docs/TELEGRAM.md#配置与绑定) · [功能对照](docs/TELEGRAM.md#可以做什么) · [故障排查](docs/TELEGRAM.md#停用换绑和故障排查)）
+完整文档见 **[fluxlite 使用文档](https://kukumi1.github.io/fluxlite/)**：
+
+- **架构与规划**：[架构说明](https://kukumi1.github.io/fluxlite/ARCHITECTURE)（[全景与模块](https://kukumi1.github.io/fluxlite/ARCHITECTURE#全景) · [生命周期与幂等](https://kukumi1.github.io/fluxlite/ARCHITECTURE#一条链路的生命周期) · [设计决策](https://kukumi1.github.io/fluxlite/ARCHITECTURE#几个决策的由来) · [数据模型](https://kukumi1.github.io/fluxlite/ARCHITECTURE#数据模型)） · [路线图与限制](https://kukumi1.github.io/fluxlite/ROADMAP)（[已知限制](https://kukumi1.github.io/fluxlite/ROADMAP#已知限制) · [后续计划](https://kukumi1.github.io/fluxlite/ROADMAP#接下来)）
+- **运维与排障**：[运维手册](https://kukumi1.github.io/fluxlite/OPERATIONS)（[端口池](https://kukumi1.github.io/fluxlite/OPERATIONS#端口池) · [IPv6 入口](https://kukumi1.github.io/fluxlite/OPERATIONS#ipv6-入口) · [升级面板](https://kukumi1.github.io/fluxlite/OPERATIONS#升级面板) · [备份与恢复](https://kukumi1.github.io/fluxlite/OPERATIONS#备份与恢复) · [账号与恢复](https://kukumi1.github.io/fluxlite/OPERATIONS#账号) · [流量统计与额度](https://kukumi1.github.io/fluxlite/OPERATIONS#流量统计) · [故障排查](https://kukumi1.github.io/fluxlite/OPERATIONS#故障排查)）
+- **节点、订阅与通知**：[sing-box 用户节点](https://kukumi1.github.io/fluxlite/SINGBOX)（[隔离方式](https://kukumi1.github.io/fluxlite/SINGBOX#隔离方式) · [流量额度与限速](https://kukumi1.github.io/fluxlite/SINGBOX#流量额度) · [外部节点接管](https://kukumi1.github.io/fluxlite/SINGBOX#外部节点扫描)） · [节点订阅](https://kukumi1.github.io/fluxlite/SUBSCRIPTIONS)（[创建与独占](https://kukumi1.github.io/fluxlite/SUBSCRIPTIONS#创建与独占) · [格式兼容](https://kukumi1.github.io/fluxlite/SUBSCRIPTIONS#格式兼容)） · [Telegram 管理入口](https://kukumi1.github.io/fluxlite/TELEGRAM)（[配置与绑定](https://kukumi1.github.io/fluxlite/TELEGRAM#配置与绑定) · [功能对照](https://kukumi1.github.io/fluxlite/TELEGRAM#可以做什么) · [故障排查](https://kukumi1.github.io/fluxlite/TELEGRAM#停用、换绑和故障排查)）
 
 ---
 

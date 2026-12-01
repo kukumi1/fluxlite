@@ -2,36 +2,41 @@
 
 ## 全景
 
-面板是唯一的控制点，节点上只有 Realm/sing-box 和 systemd/OpenRC 单元，没有 agent、没有回连、没有常驻代理。所有动作都是面板主动经 SSH 发起的。
+面板是唯一的控制中心。转发与代理运维本身**不强制依赖节点常驻 Agent**——纯 SSH 机器上只跑 Realm / sing-box 与 systemd/OpenRC 单元，所有下发、巡检与流量审计由面板经 SSH/ProxyJump 主动发起。同时，面板内置了 **Komari 探针服务端与公开状态页（`probe` + `komari`）**，支持按需为机器安装 Komari Agent 以获得实时监控指标、延迟任务、公开状态展示及告警；同一台机器可同时绑定 SSH 与 Agent，面板会自动按地址配对合并展示。
 
 ```
-                    ┌──────────────────────────────────────┐
-                    │            fluxlited                 │
-   浏览器 ──HTTPS──►│  api → service → planner → applier   │──SSH──► 节点
-                     │                ↘ verifier            │       ├─ Realm 链路
-                     │                ↘ singbox             │       └─ sing-box 用户服务
-                     │                ↘ prober              │
-                    │         store (SQLite)   watcher     │
-                    └──────────────────────────────────────┘
+                     ┌──────────────────────────────────────────────┐
+                     │                  fluxlited                   │
+   浏览器 ──HTTPS───►│  api → service → planner / singbox / prober  │──SSH──► 节点（Realm / sing-box）
+   公开页 ──HTTPS───►│       ↘ komari / subscription / report       │
+   Agent  ──WSS─────►│  probe / watcher           store (SQLite)    │◄─WS─── Komari Agent（可选实时探针）
+                     └──────────────────────────────────────────────┘
 ```
 
 ## 模块
 
 | 模块 | 职责 |
 |---|---|
-| `api` | HTTP 路由、会话校验、限流、内嵌前端 |
+| `api` | HTTP 路由、会话校验、限流、Web 终端、Telegram Bot/Mini App 接口与内嵌前端 |
 | `auth` | 口令校验、可选 TOTP、失败锁定、会话令牌、安全问题＋恢复码找回 |
-| `service` | 编排层，把下面几个模块拼成 API 暴露的操作 |
+| `service` | 编排层，把各领域模块组合成 API、巡检与告警动作（含回程、封锁、测速与到期计算） |
 | `model` | 领域类型与不变量校验 |
-| `store` | SQLite 持久化，追加式迁移 |
-| `prober` | 探测节点的 OS / init / 架构 / realm 版本 / UDP 穿透能力 |
+| `store` | SQLite 持久化，只追加式迁移 |
+| `prober` | 探测节点的 OS / init / 架构 / realm 版本 / UDP / IPv6 能力 |
 | `planner` | 链路定义 → 各跳的 realm 配置与端口分配 |
-| `applier` | SSH 下发，hash 比对幂等，从末跳往前建 |
+| `applier` | SSH 下发，hash 比对幂等，从末跳往前建；内置 NextTrace 与 `taier` 工具分发 |
 | `verifier` | 逐跳连通性 + 末跳抓包证明投递 |
-| `watcher` | 后台巡检与采样 |
-| `singbox` | 用户协议配置、独立服务下发、OpenRC/systemd、计数与额度暂停 |
+| `watcher` | 后台多循环巡检、采样、流量审计收集、质量检测与告警调度 |
+| `singbox` | 用户协议配置、独立服务下发、OpenRC/systemd、限速、外部节点扫描接管与导出 |
+| `subscription` | 托管节点订阅打包、五种客户端格式渲染与 `Subscription-Userinfo` 用量头生成 |
+| `probe` | 接收 Komari Agent 实时上报、与 `nodes` 自动配对、排序同步及定时清理/续费顺延 |
+| `komari` | 公开探针状态页与主题服务（按独立公开域名路由，与管理面板隔离） |
+| `report` | 测速任务与三网质量报告聚合 |
+| `routeclass` | 三网回程路由特征识别（如 CN2 GIA / 9929 / CMIN2 等） |
+| `audit` | sing-box 连接日志采集与内存态流量审计汇总 |
 | `sshx` | SSH 连接层，连接池、ProxyJump 链、host key 固定 |
-| `cryptox` | 凭据封装、口令哈希、随机令牌 |
+| `cryptox` | 凭据封装（AES-256-GCM）、口令哈希、随机令牌 |
+| `web` | 内嵌的 React + Vite 管理前端静态资源 |
 
 ## 一条链路的生命周期
 
@@ -55,6 +60,16 @@
 ```
 
 基础额度为 0 表示无限制；连接有效期为空表示永久。两者都不改变 Realm 链路的 30 天流量逻辑。
+
+## Komari 探针与公开状态页
+
+```
+Agent 安装 ──► 一键合装 / SSH 重装 / 独立安装，WebSocket 接入 probe
+配对融合   ──► probe.Hub 按机器地址自动匹配 nodes（手动指定 node_manual=1 时不覆盖）
+指标与告警 ──► probe_metrics / probe_ping 实时写入；延迟基线波动与离线触发告警
+公开展示   ──► komari.Site 服务公开域名（LuminaPlus 主题 + 三网回程路由详情）
+续费顺延   ──► probe.Hub 每小时检查已到期且开启自动续费的机器并顺延下一周期
+```
 
 ### 端口分配
 
@@ -149,6 +164,8 @@ nodes ──┘
 - `route_hops` 存每一跳：节点、顺序、分配到的端口，以及采样出的延迟和存活状态。
 - `singbox_users` 存每个用户的协议、端口、加密配置、服务来源、连接有效期、30 天流量周期和计数基线。`source=external` 只代表扫描记录，接管前不拥有远程配置。
 - `user_recovery` 存管理员的安全问题、Argon2id 答案哈希和随机恢复码的 SHA-256 哈希；无记录表示未启用。恢复事务重新检查凭据及恢复设置，原子更新密码、删除全部会话并消耗恢复设置，防止并发重放；保留既有 TOTP。
+- `probe_clients`、`probe_metrics`、`probe_ping_tasks`、`probe_ping`、`probe_settings` 存探针接入机器（含 `node_id` 与 `node_manual` 配对信息、账单/到期展示配置）、实时指标、延迟探测任务及公开状态页设置。
+- `speed_runs`、`speed_results`、`quality_results`（及 v2 表）存测速任务与三网回程/封锁检测结果。
 
 **显示名与 slug 分离**：显示名随意（中文、符号、emoji），slug 是从显示名派生的 ASCII 标识，用于 systemd 单元名、配置文件名、日志路径。改显示名不动 slug，所以改名不会重建节点上的服务。
 

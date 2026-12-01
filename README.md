@@ -1,65 +1,52 @@
+<div align="center">
+
 # fluxlite
 
-一个专注于**多跳端口转发**和**sing-box 用户节点**的轻量面板。
+**轻量级多跳端口转发、sing-box 节点与探针监控面板**
 
-- Go 单二进制，前端资源内嵌
-- SSH/ProxyJump 管理节点，不安装常驻 Agent
-- Realm 链路：TCP、TCP+UDP、多跳、抓包验证、配置漂移自愈
-- sing-box 用户节点：独立服务、独立系统用户、额度周期、上下行限速、二维码和客户端配置
-- 流量审计：实时列出每台机器上每个节点访问了哪些网站
-- 节点订阅与 Telegram 管理
-- SQLite 持久化，凭据 AES-256-GCM 加密
-- 支持 systemd 和 Alpine OpenRC
-- 深浅双色管理界面：可折叠导航、彩色指标、节点抽屉编辑与多跳链路视图
-- 个人中心可调整立体效果和毛玻璃强度（1–100），外观偏好保存在当前浏览器
-- 中文登录页，支持预先设置安全问题＋一次性恢复码找回密码；已开启 TOTP 时仍需验证码
+Go 单二进制内嵌前端，集 Realm 多跳中转、sing-box 用户节点管理、实时流量审计、三网质量检测与公开探针页于一体。
 
-## 功能概览
+[![Release](https://img.shields.io/github/v/release/kukumi1/fluxlite?style=flat-square&color=111827)](https://github.com/kukumi1/fluxlite/releases)
+[![License](https://img.shields.io/github/license/kukumi1/fluxlite?style=flat-square&color=2563eb)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+[![React](https://img.shields.io/badge/React-19%20%2B%20Vite-61DAFB?style=flat-square&logo=react&logoColor=111827)](web/package.json)
+[![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md#数据模型)
 
-### Realm 多跳链路
+[✨ 核心特性](#-核心特性) · [🧩 能力支持](#-能力与协议支持) · [🚀 快速部署](#-快速部署) · [📚 文档导航](#-文档导航) · [📦 下载发布](https://github.com/kukumi1/fluxlite/releases)
 
-- 任意跳数，自动从节点端口池分配端口
-- 创建、下发、验证、停止、删除和后台巡检
-- 节点能力探测：架构、系统、UDP、IPv6、Realm 版本
-- 入口 IPv6、NAT 端口避让、iptables/ip6tables 流量计数
-- 链路额度、按天统计、仪表盘趋势和审计日志
+</div>
 
-### sing-box 用户节点
+---
 
-- SS2022、AnyTLS、VLESS Reality、Hysteria2、TUIC、Trojan、VMess、VLESS TLS
-- SS2022 可选 AES-128-GCM、AES-256-GCM、ChaCha20-Poly1305
-- 每个用户独立配置、独立服务，并以独立系统用户 `fluxlite-sb-<id>` 运行；支持 systemd/OpenRC
-- 基础额度留空表示无限；有额度时按入站+出站合计限制
-- 上行、下行可分别限速（Mbps，0 表示不限），依赖目标机的 `tc`
-- 流量周期可自定义，默认 30 天
-- 连接过期时间可选择日期时间；留空表示永久
-- 二维码、连接链接、JSON 配置、在线/离线开关
-- 在线状态按实际客户端会话判断，管理员开关只控制节点是否可用
-- 计数规则在机器重启或防火墙重载后丢失时，下一次采样会自动补回
-- 扫描并接管已有 `/etc/sing-box/conf.d/*.json` 节点，支持从原凭据导出客户端链接和配置
-- 接管时直接保留宿主机 sing-box 片段中的协议、TLS、Reality、传输和凭据配置，不改远程服务密码
+## ✨ 核心特性
 
-### 流量审计
+- **Realm 多跳端口转发**：支持 TCP / TCP+UDP 任意跳数转发、IPv6 单栈入口与 NAT 端口避让；结合面板库、`ss` 监听与 `iptables` DNAT 占用的端口池自动分配端口，从末跳往前幂等下发，支持逐跳连通性检测、末跳抓包验证与配置漂移自愈。
+- **sing-box 独立用户节点与接管**：支持 **SS2022、AnyTLS、VLESS Reality、VLESS TLS、Hysteria2、TUIC、Trojan、VMess**；每个用户节点以独立系统用户 `fluxlite-sb-<id>` 与独立 systemd / OpenRC 服务隔离运行，支持周期流量额度、独立到期时间、上下行 `tc` 限速与二维码导出；支持扫描并无损接管 `/etc/sing-box/conf.d/*.json` 已有配置。
+- **SSH 运维与 Komari 探针融合**：支持纯 SSH / ProxyJump 纳管与 Komari Agent 实时监控共存——同一台机器自动按地址配对合并展示，既有毫秒级实时指标，也能直接执行转发、测速与 Web 终端运维；支持一键命令同时安装 SSH 与 Agent、在线补齐 SSH、重装 Agent，以及机器到期展示、自动续费周期顺延与即将到期提醒。
+- **线路质量、测速与公开探针页**：支持每 6 小时自动检测三网回程路由（NextTrace）与 IP 封锁状态并记录检测时间；支持基于 `taier` 的多机器分组测速报告与探针延迟基线异常告警；内置可绑定独立域名的公开探针状态页（适配 LuminaPlus 主题，支持三网回程路由悬浮/点击详情）。
+- **实时流量审计与客户端订阅**：每 3 秒读取各在线机器全部 sing-box（含自建与接管）的 info 级连接日志，按时间倒序列出节点访问目标，支持筛选、搜索与暂停排查（不记录客户端来源 IP，不落库）；支持生成五种客户端订阅格式（带用量信息头，单节点独占一个订阅）。
+- **Telegram 管理与通知告警**：提供中文 Bot 菜单与 Telegram 内嵌管理面板（共用业务逻辑与 SQLite 数据库，屏蔽终端与账户安全设置）；支持机器离线、延迟波动、配额告警、机器到期与每日汇总推送。
+- **单二进制部署与安全设计**：Go 单二进制内嵌 React 前端静态资源，SQLite 持久化存储，节点凭据与配置经 `AES-256-GCM` 加密；支持 TOTP 两步验证、安全问题 + 一次性恢复码找回密码，界面支持深浅双色、立体/毛玻璃强度调节与移动端适配。
 
-「流量审计」页按时间倒序列出：**哪台机器的哪个节点（端口、协议）访问了什么网站或 IP**。
+---
 
-- 面板每 3 秒读一次每台在线机器上运行的全部 sing-box：面板创建的节点和机器上自建的 sing-box 都包括在内。新加的节点或端口会自动出现，不需要任何设置。
-- 数据来自 sing-box 自己的连接日志（info 级别）：面板节点写到 `/var/lib/fluxlite-singbox/<id>/access.log`；自建的 sing-box 按它的配置读日志文件、OpenRC 重定向的输出或 systemd journal。
-- 自建 sing-box 的日志级别低于 info 时看不到连接，面板会自动改一次：有 `-C` 目录时放一个 `zz-fluxlite-audit-log.json`，否则只改 `log.level` 并保留备份；改完先 `sing-box check`，再只重启那一个服务。
-- 经 Realm 链路的流量记在落地机的节点下。不记录客户端地址，也不追踪链路的来源。
-- 记录只保存在内存里，最多 1000 条，重复访问会合并计数；面板重启后从头开始。支持按机器筛选、搜索、翻页，以及暂停刷新以便排查。
+## 🧩 能力与协议支持
 
-### 节点订阅
+| 维度 | 支持范围 |
+| --- | --- |
+| **转发引擎** | Realm（TCP / TCP+UDP · 任意跳数 · IPv6 入口 · NAT 避让 · 抓包验证 · 漂移自愈） |
+| **节点协议** | SS2022 (`AES-128` / `AES-256` / `ChaCha20`) · AnyTLS · VLESS (`Reality` / `TLS`) · Hysteria2 · TUIC · Trojan · VMess |
+| **订阅格式** | Clash / Mihomo · Base64 (v2rayN) · Shadowrocket · Loon · Quantumult X |
+| **监控与检测** | SSH / ProxyJump · Komari Agent · 公开状态页 (LuminaPlus) · NextTrace 回程路由 · `taier` 测速 |
+| **系统与存储** | Debian / Ubuntu (`systemd`) · Alpine (`OpenRC`) · `amd64` / `arm64` · SQLite |
 
-勾选已有托管节点生成客户端订阅，一个节点最多加入一个订阅；节点额度和到期统一在节点板块管理。删除订阅仅解除关联，不删除节点。提供五种客户端格式。详见 [订阅与稳定性说明](docs/SUBSCRIPTIONS.md)。
+---
 
-### Telegram 管理
+## 🚀 快速部署
 
-支持中文 Bot 查询按钮与 Telegram 内嵌面板：查看整体数据，管理链路、机器与节点；不开放终端和账户安全设置。默认关闭，在普通网页个人中心配置并绑定管理员。详见 [Telegram 接入指南](docs/TELEGRAM.md)。
+### 1. 安装并启动面板
 
-## 快速安装
-
-从 [Releases](https://github.com/kukumi1/fluxlite/releases) 下载对应架构的二进制：
+从 [Releases](https://github.com/kukumi1/fluxlite/releases) 下载对应架构（`amd64` / `arm64`）的二进制文件并启动：
 
 ```bash
 install -m 755 fluxlited-linux-arm64 /usr/local/bin/fluxlited
@@ -68,69 +55,48 @@ mkdir -p /var/lib/fluxlite
 /usr/local/bin/fluxlited --listen 127.0.0.1:7800 --data /var/lib/fluxlite
 ```
 
-生产环境建议使用 systemd，并通过 Caddy/Nginx 反向代理 HTTPS。面板默认只监听 `127.0.0.1:7800`；不开放公网时可以使用 SSH 隧道：
+- 面板默认仅监听 `127.0.0.1:7800`，生产环境建议配置 `systemd` 并使用 Caddy / Nginx 反代 HTTPS。
+- 不开放公网时，可通过 SSH 隧道在本地访问：`ssh -L 7800:127.0.0.1:7800 root@PANEL_HOST`。
+- 首次打开面板创建管理员账号，之后在 **机器** 页面使用一键命令纳管节点（支持同时配置 SSH 与探针 Agent），或在 **链路 / 节点** 页面创建转发与用户节点。
 
-```bash
-ssh -L 7800:127.0.0.1:7800 root@PANEL_HOST
-```
+<details>
+<summary>⚙️ 命令行参数与环境变量说明</summary>
 
-## 基本使用
-
-1. 首次打开面板创建管理员账号并配置主密钥。
-2. 在“机器”页面手动添加或一键注册 VPS。
-3. 在“链路”页面创建 Realm 多跳链路，点击下发并验证。
-4. 在“节点”页面创建 sing-box 用户节点，选择机器、协议、端口、额度和限速。
-5. 外部扫描节点默认只读；点击接管后才由面板创建独立服务。
-6. 在“流量审计”页面查看各节点访问了什么。
-
-密码找回默认未启用。登录后到“个人中心 → 密码找回”设置安全问题并离线保存恢复码；恢复成功会退出所有会话并消耗恢复设置，重新登录后需再次设置。详见[账号恢复](docs/OPERATIONS.md#账号)。
-
-删除机器前，面板会先清理该机器上由面板创建的 Realm 和 sing-box 服务、配置及计数规则。外部扫描记录只影响面板数据库，不会删除远程配置。
-
-## sing-box 额度和周期
-
-- 基础额度为空：无限制；无流量时显示 `--`，有流量时显示已用量。
-- 基础额度为数值：达到入站+出站合计额度后停止该用户服务。
-- 流量周期独立计算，默认 30 天，可在编辑客户端时调整。
-- 连接有效期独立计算，留空永久；过期后只停止该连接。
-- 用户编辑、加量、减量、清零、启停和删除均写入审计日志。
-
-目标机器需要已经安装可执行的 sing-box。面板不会自动下载未经固定版本校验的内核；配置下发前会执行 `sing-box check`。
-
-## 命令行参数
+<br />
 
 | 参数 | 默认值 | 说明 |
-|---|---|---|
+| --- | --- | --- |
 | `--listen` | `127.0.0.1:7800` | HTTP 监听地址 |
-| `--data` | `/var/lib/fluxlite` | 数据库与运行数据目录 |
-| `--reconcile-interval` | `5m` | 节点探测和配置漂移巡检 |
-| `--sample-interval` | `10s` | 节点指标、链路存活和延迟采样 |
-| `--traffic-interval` | `1m` | 流量计数采集 |
-| `--insecure-cookies` | `false` | 仅开发环境允许 HTTP Cookie |
-| `--genkey` | — | 生成主密钥并退出 |
-| `--version` | — | 输出版本并退出 |
+| `--data` | `/var/lib/fluxlite` | SQLite 数据库与运行数据目录 |
+| `--reconcile-interval` | `5m` | 节点探测与配置漂移巡检间隔 |
+| `--sample-interval` | `10s` | 节点指标与存活状态采样间隔 |
+| `--traffic-interval` | `20s` | 流量计数采集间隔 |
+| `--insecure-cookies` | `false` | 仅本地开发允许明文 HTTP Cookie |
+| `--genkey` | — | 生成 32 字节 hex 主密钥并退出 |
+| `--version` | — | 输出版本号并退出 |
 
-主密钥必须通过以下任一环境变量提供：
+主密钥需通过环境变量提供（二选一）：
 
 ```text
 FLUXLITE_MASTER_KEY       # 32 字节 hex
-FLUXLITE_MASTER_KEY_FILE  # 推荐，文件内容为 32 字节 hex
+FLUXLITE_MASTER_KEY_FILE  # 推荐，指向包含 32 字节 hex 密钥的文件
 ```
 
-## 从源码构建
+</details>
+
+### 2. 从源码构建
+
+需要 Go `1.25+` 与 Node.js `22+`：
 
 ```bash
-cd web
-npm ci
-npm test
-npm run build
-cd ..
-go test ./...
-go vet ./...
-go build ./...
+# 构建前端资源（产物内嵌至 Go 二进制）
+cd web && npm ci && npm test && npm run build && cd ..
+
+# 测试并构建后端
+go test ./... && go vet ./... && go build ./...
 ```
 
-交叉编译 ARM64：
+交叉编译 Linux ARM64：
 
 ```bash
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
@@ -138,23 +104,25 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
   -o fluxlited-linux-arm64 ./cmd/fluxlited
 ```
 
-## 文档
+---
 
-- [架构说明](docs/ARCHITECTURE.md)
-- [运维手册](docs/OPERATIONS.md)
-- [sing-box 用户节点](docs/SINGBOX.md)
-- [订阅与稳定性说明](docs/SUBSCRIPTIONS.md)
-- [Telegram 接入指南](docs/TELEGRAM.md)
-- [路线图与限制](docs/ROADMAP.md)
+## 📚 文档导航
 
-## 设计边界
+- **架构与规划**：[架构说明](docs/ARCHITECTURE.md)（[全景与模块](docs/ARCHITECTURE.md#全景) · [生命周期与幂等](docs/ARCHITECTURE.md#一条链路的生命周期) · [设计决策](docs/ARCHITECTURE.md#几个决策的由来) · [数据模型](docs/ARCHITECTURE.md#数据模型)） · [路线图与限制](docs/ROADMAP.md)（[已知限制](docs/ROADMAP.md#已知限制) · [后续计划](docs/ROADMAP.md#接下来)）
+- **运维与排障**：[运维手册](docs/OPERATIONS.md)（[端口池](docs/OPERATIONS.md#端口池) · [IPv6 入口](docs/OPERATIONS.md#ipv6-入口) · [升级面板](docs/OPERATIONS.md#升级面板) · [备份与恢复](docs/OPERATIONS.md#备份与恢复) · [账号与恢复](docs/OPERATIONS.md#账号) · [流量统计与额度](docs/OPERATIONS.md#流量统计) · [故障排查](docs/OPERATIONS.md#故障排查)）
+- **节点、订阅与通知**：[sing-box 用户节点](docs/SINGBOX.md)（[隔离方式](docs/SINGBOX.md#隔离方式) · [流量额度与限速](docs/SINGBOX.md#流量额度) · [外部节点接管](docs/SINGBOX.md#外部节点扫描)） · [节点订阅](docs/SUBSCRIPTIONS.md)（[创建与独占](docs/SUBSCRIPTIONS.md#创建与独占) · [格式兼容](docs/SUBSCRIPTIONS.md#格式兼容)） · [Telegram 管理入口](docs/TELEGRAM.md)（[配置与绑定](docs/TELEGRAM.md#配置与绑定) · [功能对照](docs/TELEGRAM.md#可以做什么) · [故障排查](docs/TELEGRAM.md#停用换绑和故障排查)）
 
-- 不安装节点 Agent，不做常驻回连。
-- 不做通用代理面板：订阅只打包面板托管的节点，不接入外部订阅源。
-- 不覆盖外部 sing-box 配置，外部节点必须显式接管；流量审计对外部 sing-box 只读日志，唯一的改动是把低于 info 的日志级别调到 info。
-- 流量审计不记录客户端地址，也不落库。
-- 入口公网可达性仍需从外部节点验证；本机回环验证不能证明 NAT 映射可达。
+---
 
-## License
+## 🛡️ 设计边界
 
-Apache-2.0
+- **运维零入侵**：纯 SSH 机器不强制常驻 Agent（即使面板离线也不影响已下发的 Realm 与 sing-box 服务）；需要实时监控与公开探针页时再按需启用 Komari Agent。
+- **外部配置只读优先**：不覆盖外部 `/etc/sing-box/conf.d/*.json` 配置，仅在显式「接管」后迁移为面板独立服务；流量审计对外部 sing-box 仅将低于 `info` 的日志级别调至 `info`。
+- **隐私与订阅边界**：流量审计只保存近 1000 条内存记录，不记录客户端来源 IP、不追踪链路来源、不落库；订阅仅打包面板托管节点，不接入外部订阅源。
+
+---
+
+## 📄 许可与免责声明
+
+- 本项目基于 **Apache-2.0** 协议开源，详见 [LICENSE](LICENSE)。
+- 本项目仅供个人学习、服务器运维与网络技术研究使用，仅限合法合规场景；使用者应自行遵守所在地法律法规并承担使用风险，作者不对任何使用后果承担责任或提供担保。

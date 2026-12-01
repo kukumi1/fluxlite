@@ -10,7 +10,7 @@
 
 ## 三个操作
 
-- **查看订阅链接**：管理员按需读取加密保存的原地址，不改变令牌；提供 Clash/Mihomo、v2rayN、Shadowrocket、Loon、QX 格式。
+- **查看订阅链接**：管理员按需读取加密保存的原地址，不改变令牌；提供 Clash/Mihomo、v2rayN、Shadowrocket、Loon、QX 格式。客户端拉取订阅时，响应头自动附带 `Subscription-Userinfo`（包含 `upload`、`download`、`total` 与 `expire` 用量信息，统计汇总订阅内所有成员节点）。
 - **重置订阅链接**：确认后使旧下载地址失效；不更换节点密码/UUID，已导入的节点仍可使用。
 - **删除**：只删除订阅链接和节点关联。不会停止、卸载或删除节点，节点重新变成可选。
 

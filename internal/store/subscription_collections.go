@@ -51,28 +51,10 @@ func (s *Store) CreateSubscriptionCollection(ctx context.Context, v *Subscriptio
 		if err != nil {
 			return err
 		}
-		members := []SubscriptionMember{}
+		members := make([]SubscriptionMember, 0, len(ids))
 		for _, uid := range ids {
-			var m SubscriptionMember
-			var source string
-			err = tx.QueryRowContext(ctx, `SELECT id,node_id,protocol,source FROM singbox_users WHERE id=?`, uid).Scan(&m.UserID, &m.NodeID, &m.Protocol, &source)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrConflict
-			}
+			m, err := addCollectionMember(ctx, tx, id, uid)
 			if err != nil {
-				return err
-			}
-			if source != "managed" {
-				return ErrConflict
-			}
-			var occupied int
-			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_members WHERE user_id=?`, uid).Scan(&occupied); err != nil {
-				return err
-			}
-			if occupied != 0 {
-				return ErrConflict
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO subscription_members(subscription_id,user_id,node_id,protocol) VALUES(?,?,?,?)`, id, uid, m.NodeID, m.Protocol); err != nil {
 				return err
 			}
 			members = append(members, m)
@@ -89,6 +71,87 @@ func (s *Store) CreateSubscriptionCollection(ctx context.Context, v *Subscriptio
 	}
 	return err
 }
+// addCollectionMember puts one panel-made node into a collection; a node
+// that is missing, external, or already in a subscription is a conflict.
+func addCollectionMember(ctx context.Context, tx *sql.Tx, subscriptionID, uid int64) (SubscriptionMember, error) {
+	var m SubscriptionMember
+	var source string
+	err := tx.QueryRowContext(ctx, `SELECT id,node_id,protocol,source FROM singbox_users WHERE id=?`, uid).Scan(&m.UserID, &m.NodeID, &m.Protocol, &source)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && source != "managed") {
+		return m, ErrConflict
+	}
+	if err != nil {
+		return m, err
+	}
+	var occupied int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_members WHERE user_id=?`, uid).Scan(&occupied); err != nil {
+		return m, err
+	}
+	if occupied != 0 {
+		return m, ErrConflict
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO subscription_members(subscription_id,user_id,node_id,protocol) VALUES(?,?,?,?)`, subscriptionID, uid, m.NodeID, m.Protocol)
+	return m, err
+}
+
+// SetSubscriptionCollectionMembers makes a collection hold exactly ids: the
+// ones left out are released, the new ones taken as when it was created. The
+// link stays the same.
+func (s *Store) SetSubscriptionCollectionMembers(ctx context.Context, id int64, ids []int64) error {
+	if len(ids) < 1 || len(ids) > 100 {
+		return ErrConflict
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var mode string
+		err := tx.QueryRowContext(ctx, `SELECT mode FROM subscriptions WHERE id=?`, id).Scan(&mode)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if mode != "collection" {
+			return ErrConflict
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM subscription_members WHERE subscription_id=?`, id)
+		if err != nil {
+			return err
+		}
+		current := map[int64]bool{}
+		for rows.Next() {
+			var uid int64
+			if err = rows.Scan(&uid); err != nil {
+				rows.Close()
+				return err
+			}
+			current[uid] = true
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		keep := make(map[int64]bool, len(ids))
+		for _, uid := range ids {
+			keep[uid] = true
+			if current[uid] {
+				continue
+			}
+			if _, err = addCollectionMember(ctx, tx, id, uid); err != nil {
+				return err
+			}
+		}
+		for uid := range current {
+			if keep[uid] {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM subscription_members WHERE subscription_id=? AND user_id=?`, id, uid); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) DeleteSubscriptionCollection(ctx context.Context, id int64) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		var mode string

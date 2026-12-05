@@ -74,6 +74,10 @@ func (s *Server) handleSubscriptionUpdate(w http.ResponseWriter, r *http.Request
 			writeError(w, 403, "订阅仅管理链接；请在节点页面调整节点策略")
 			return
 		}
+		if errors.Is(e, store.ErrConflict) {
+			writeError(w, 409, "节点不存在、不可管理或已被其他订阅占用")
+			return
+		}
 		if v != nil {
 			s.audit(r, "subscription.update_incomplete", strconv.FormatInt(id, 10), "inspect subscription state")
 		}

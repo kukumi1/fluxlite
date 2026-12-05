@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Check, ExternalLink, Info, KeyRound, Layers, Link2, Pencil, Plus, RefreshCw, Rss, Trash2, Unplug, type LucideIcon } from "lucide-react";
+import { Check, ExternalLink, Info, KeyRound, Layers, Link2, ListChecks, Plus, RefreshCw, Rss, Trash2, Unplug, X, type LucideIcon } from "lucide-react";
 import { api, ApiError } from "../api";
 import type { Subscription, SubscriptionCandidate, SubscriptionFormat, SubscriptionInput } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
@@ -10,7 +10,7 @@ import { Flag } from "../components/Flag";
 import { Banner, Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { regionOf, TONE_CYCLE } from "../lib/region";
-import { subscriptionFormats, subscriptionImportURL, subscriptionInput, subscriptionMemberDetails, subscriptionName, subscriptionURL } from "../lib/subscriptions";
+import { pickable, subscriptionFormats, subscriptionImportURL, subscriptionInput, subscriptionMemberDetails, subscriptionURL } from "../lib/subscriptions";
 import { SwitchField } from "../components/DrawerForm";
 import "./management-redesign.css";
 import { protocolMeta } from "./SingBoxCreate";
@@ -20,7 +20,10 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 /** 订阅卡上最多直接列出几个节点，其余折成「还有 N 个」。 */
 const MEMBER_PREVIEW = 4;
 
-function MemberRow({ name, machine, protocol, port }: { name: string; machine: string; protocol: SubscriptionCandidate["protocol"]; port: number | null }) {
+function MemberRow({ name, machine, protocol, port, onRemove, removeTitle }: {
+  name: string; machine: string; protocol: SubscriptionCandidate["protocol"]; port: number | null;
+  onRemove?: () => void; removeTitle?: string;
+}) {
   const meta = protocolMeta(protocol);
   const code = regionOf(machine);
   return (
@@ -32,6 +35,11 @@ function MemberRow({ name, machine, protocol, port }: { name: string; machine: s
         {machine}
         {port !== null && <code>:{port}</code>}
       </span>
+      {removeTitle !== undefined && (
+        <button type="button" className="btn sm ghost icon-action danger sub-member-remove" aria-label={`从订阅移除 ${name}`} title={removeTitle} disabled={!onRemove} onClick={onRemove}>
+          <X size={14} />
+        </button>
+      )}
     </div>
   );
 }
@@ -52,8 +60,8 @@ export function Subscriptions() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [editor, setEditor] = useState(false);
-  const [renaming, setRenaming] = useState<Subscription | null>(null);
+  // "new" creates a subscription; a subscription edits its name and nodes.
+  const [editor, setEditor] = useState<Subscription | "new" | null>(null);
   const [viewingMembers, setViewingMembers] = useState<Subscription | null>(null);
   // Tokens remain in page memory only; the server stores them encrypted.
   const [issued, setIssued] = useState<{ id: number; name: string; token: string } | null>(null);
@@ -124,11 +132,16 @@ export function Subscriptions() {
     });
   }
 
-  async function save(input: SubscriptionInput) {
+  async function save(input: SubscriptionInput, existing: Subscription | null) {
     try {
-      const result = await api.createSubscription(input);
-      setIssued({ id: result.subscription.id, name: result.subscription.name, token: result.token });
-      setEditor(false);
+      if (existing) {
+        const updated = await api.updateSubscription(existing.id, input);
+        setIssued((current) => current?.id === updated.id ? { ...current, name: updated.name } : current);
+      } else {
+        const result = await api.createSubscription(input);
+        setIssued({ id: result.subscription.id, name: result.subscription.name, token: result.token });
+      }
+      setEditor(null);
       await load();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
@@ -144,13 +157,13 @@ export function Subscriptions() {
     setSubscriptions((current) => current.map((subscription) => subscription.id === id ? { ...subscription, info_nodes: updated.info_nodes } : subscription));
   }
 
-  async function rename(name: string) {
-    if (!renaming) return;
-    const updated = await api.updateSubscription(renaming.id, { name });
-    setSubscriptions((current) => current.map((subscription) => subscription.id === updated.id ? { ...subscription, name: updated.name } : subscription));
-    setIssued((current) => current?.id === updated.id ? { ...current, name: updated.name } : current);
-    setRenaming(null);
-    await load();
+  async function removeMember(subscription: Subscription, userID: number, name: string) {
+    if (!await confirm({ title: `从「${subscription.name}」移除「${name}」？`, confirmLabel: "移除",
+      body: "只是不再出现在这条订阅里，节点本身照常运行；订阅链接不变，客户端下次更新订阅时生效。" })) return;
+    await mutate(async () => {
+      const updated = await api.updateSubscription(subscription.id, { user_ids: subscription.members.map((m) => m.user_id).filter((id) => id !== userID) });
+      setViewingMembers((current) => current?.id === updated.id ? updated : current);
+    });
   }
 
   const memberCount = subscriptions.reduce((sum, subscription) => sum + (subscription.members?.length ?? 0), 0);
@@ -160,7 +173,7 @@ export function Subscriptions() {
     <PageHeader title="订阅"
       actions={<>
         <button className="icon-btn" aria-label="刷新" title="刷新" disabled={loading || busy} onClick={() => { setError(""); void load(); }}><RefreshCw size={16} /></button>
-        <button className="btn primary" disabled={loading || busy} onClick={() => setEditor(true)}><Plus size={15} />创建订阅</button>
+        <button className="btn primary" disabled={loading || busy} onClick={() => setEditor("new")}><Plus size={15} />创建订阅</button>
       </>} />
     {error && !editor && <Banner kind="err">{error}</Banner>}
     {loading && !subscriptions.length && <p className="muted" role="status">正在加载订阅…</p>}
@@ -176,7 +189,7 @@ export function Subscriptions() {
     {!loading && !subscriptions.length && !error && (
       <div className="card">
         <EmptyState icon={<Rss size={18} />} title="还没有订阅" desc="把几个节点打包成一条链接，客户端导入一次就能全部用上。"
-          action={<button className="btn primary" onClick={() => setEditor(true)}><Plus size={15} />创建订阅</button>} />
+          action={<button className="btn primary" onClick={() => setEditor("new")}><Plus size={15} />创建订阅</button>} />
       </div>
     )}
 
@@ -211,9 +224,9 @@ export function Subscriptions() {
             <div className="sb-actions">
               <div className="sb-actions-main">
                 <button className="btn sm export-btn" disabled={busy || legacy} onClick={() => void viewLink(subscription)}><Link2 size={14} />订阅链接</button>
+                <button className="btn sm" disabled={busy || loading || legacy} onClick={() => setEditor(subscription)}><ListChecks size={14} />编辑节点</button>
               </div>
               <div className="sb-actions-side">
-                <button className="btn sm ghost icon-action" aria-label="修改名称" title="修改名称" disabled={busy || loading || legacy} onClick={() => setRenaming(subscription)}><Pencil size={15} /></button>
                 <button className="btn sm ghost icon-action" aria-label="重置订阅链接" title="重置订阅链接（旧链接失效）" disabled={busy || legacy} onClick={() => void resetToken(subscription)}><KeyRound size={15} /></button>
                 <button className="btn sm ghost icon-action danger" aria-label="删除订阅" title="删除订阅" disabled={busy || legacy} onClick={() => void remove(subscription)}><Trash2 size={15} /></button>
               </div>
@@ -223,9 +236,12 @@ export function Subscriptions() {
       })}
     </div>
 
-    {editor && <SubscriptionEditor candidates={candidates} onSave={save} onClose={() => setEditor(false)} />}
-    {viewingMembers && <SubscriptionMembers subscription={viewingMembers} candidates={candidates} onClose={() => setViewingMembers(null)} />}
-    {renaming && <SubscriptionNameEditor key={renaming.id} name={renaming.name} onSave={rename} onClose={() => setRenaming(null)} />}
+    {editor && <SubscriptionEditor key={editor === "new" ? "new" : editor.id} subscription={editor === "new" ? null : editor} candidates={candidates}
+      onSave={save} onClose={() => setEditor(null)} />}
+    {viewingMembers && <SubscriptionMembers subscription={viewingMembers} candidates={candidates} busy={busy}
+      onRemove={(userID, name) => void removeMember(viewingMembers, userID, name)}
+      onEdit={() => { setEditor(viewingMembers); setViewingMembers(null); }}
+      onClose={() => setViewingMembers(null)} />}
     {issued && <SubscriptionLink key={issued.id} name={issued.name} token={issued.token}
       infoNodes={subscriptions.find((subscription) => subscription.id === issued.id)?.info_nodes ?? false}
       onInfoNodes={(on) => setInfoNodes(issued.id, on)}
@@ -285,24 +301,36 @@ function SubscriptionLink({ name, token, infoNodes, onInfoNodes, onClose }: {
   </Modal>;
 }
 
-function SubscriptionMembers({ subscription, candidates, onClose }: {
-  subscription: Subscription; candidates: SubscriptionCandidate[]; onClose: () => void;
+function SubscriptionMembers({ subscription, candidates, busy, onRemove, onEdit, onClose }: {
+  subscription: Subscription; candidates: SubscriptionCandidate[]; busy: boolean;
+  onRemove: (userID: number, name: string) => void; onEdit: () => void; onClose: () => void;
 }) {
   const members = subscriptionMemberDetails(subscription.members, candidates);
+  const last = members.length <= 1;
   return <Modal title={subscription.name} subtitle={`收录了 ${members.length} 个节点`} onClose={onClose}>
     {!members.length ? <p className="muted">此订阅暂无节点。</p> : <div className="sub-members in-dialog">
-      {members.map((member) => <MemberRow key={member.user_id} {...member} />)}
+      {members.map((member) => <MemberRow key={member.user_id} {...member}
+        removeTitle={last ? "订阅至少要留一个节点；整条不要了可以删除订阅" : "从订阅移除（节点本身不删）"}
+        onRemove={last || busy ? undefined : () => onRemove(member.user_id, member.name)} />)}
     </div>}
+    <div className="modal-actions">
+      <button className="btn" type="button" disabled={busy} onClick={onEdit}><Plus size={15} />添加或调整节点</button>
+    </div>
   </Modal>;
 }
 
-function SubscriptionNameEditor({ name: initialName, onSave, onClose }: {
-  name: string; onSave: (name: string) => Promise<void>; onClose: () => void;
+function SubscriptionEditor({ subscription, candidates, onSave, onClose }: {
+  subscription: Subscription | null; candidates: SubscriptionCandidate[];
+  onSave: (input: SubscriptionInput, existing: Subscription | null) => Promise<void>; onClose: () => void;
 }) {
-  const [name, setName] = useState(initialName);
+  const ownID = subscription?.id;
+  const [name, setName] = useState(subscription?.name ?? "");
+  const [selected, setSelected] = useState<number[]>(() => subscription?.members.map((m) => m.user_id) ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
+  const open = candidates.filter((node) => pickable(node, ownID));
+  const availableSelection = selected.filter((id) => open.some((node) => node.user_id === id));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -310,68 +338,39 @@ function SubscriptionNameEditor({ name: initialName, onSave, onClose }: {
     pending.current = true;
     setBusy(true);
     setError("");
-    try { await onSave(subscriptionName(name)); }
+    try { await onSave(subscriptionInput(name, availableSelection, candidates, ownID), subscription); }
     catch (cause) { setError(message(cause)); }
     finally { pending.current = false; setBusy(false); }
   }
 
-  return <Modal title="修改订阅名称" subtitle="只改面板里的显示名，链接不变。" onClose={() => { if (!pending.current) onClose(); }}>
-    <form className="dialog-form" onSubmit={(event) => void submit(event)}>
-      {error && <Banner kind="err">{error}</Banner>}
-      <fieldset disabled={busy}>
-        <label>名称<input required autoFocus value={name} onChange={(event) => setName(event.target.value)} /></label>
-        <div className="modal-actions"><button className="btn ghost" type="button" onClick={onClose}>取消</button><button className="btn primary" type="submit">{busy ? "保存中…" : "保存"}</button></div>
-      </fieldset>
-    </form>
-  </Modal>;
-}
-
-function SubscriptionEditor({ candidates, onSave, onClose }: {
-  candidates: SubscriptionCandidate[]; onSave: (input: SubscriptionInput) => Promise<void>; onClose: () => void;
-}) {
-  const [name, setName] = useState("");
-  const [selected, setSelected] = useState<number[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const pending = useRef(false);
-  const availableSelection = selected.filter((id) => candidates.some((node) => node.user_id === id && node.subscription_id === null));
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setError("");
-    try { await onSave(subscriptionInput(name, availableSelection, candidates)); }
-    catch (cause) { setError(message(cause)); }
-    finally { pending.current = false; setBusy(false); }
-  }
-
-  const free = candidates.filter((node) => node.subscription_id === null);
-  const allFreeSelected = free.length > 0 && free.every((node) => availableSelection.includes(node.user_id));
+  const allSelected = open.length > 0 && open.every((node) => availableSelection.includes(node.user_id));
   const toggle = (id: number) =>
     setSelected(availableSelection.includes(id) ? availableSelection.filter((x) => x !== id) : [...availableSelection, id].slice(0, 100));
+  const count = availableSelection.length;
 
-  return <Modal title="创建订阅" subtitle="挑几个节点打包成一条链接；每个节点只能属于一个订阅。" size="wide" onClose={() => { if (!busy) onClose(); }}>
+  return <Modal
+    title={subscription ? `编辑订阅 · ${subscription.name}` : "创建订阅"}
+    subtitle={subscription ? "勾选要放进这条订阅的节点；链接不变，客户端下次更新订阅时生效。" : "挑几个节点打包成一条链接；每个节点只能属于一个订阅。"}
+    size="wide" onClose={() => { if (!busy) onClose(); }}>
     <form className="dialog-form" onSubmit={(event) => void submit(event)}>
       {error && <Banner kind="err">{error}</Banner>}
       <fieldset disabled={busy}>
-        <label>订阅名称<input required autoFocus maxLength={64} value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 自用、分享给朋友" /></label>
+        <label>订阅名称<input required autoFocus={!subscription} maxLength={64} value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 自用、分享给朋友" /></label>
 
         <div className="field">
           <div className="sub-pick-head">
             <span className="field-label">选择节点</span>
-            <span className="sub-pick-count"><b>{availableSelection.length}</b> / {Math.min(100, free.length)} 已选</span>
-            {free.length > 0 && (
-              <button type="button" className="btn sm ghost" onClick={() => setSelected(allFreeSelected ? [] : free.slice(0, 100).map((node) => node.user_id))}>
-                {allFreeSelected ? "全不选" : "全选空闲节点"}
+            <span className="sub-pick-count"><b>{count}</b> / {Math.min(100, open.length)} 已选</span>
+            {open.length > 0 && (
+              <button type="button" className="btn sm ghost" onClick={() => setSelected(allSelected ? [] : open.slice(0, 100).map((node) => node.user_id))}>
+                {allSelected ? "全不选" : subscription ? "全选可用节点" : "全选空闲节点"}
               </button>
             )}
           </div>
           {!candidates.length && <p className="field-hint">暂无可用节点，请先去「节点」页创建。</p>}
           <div className="sub-pick" role="group" aria-label="选择节点">
             {candidates.map((node) => {
-              const occupied = node.subscription_id !== null;
+              const occupied = !pickable(node, ownID);
               const checked = availableSelection.includes(node.user_id);
               const meta = protocolMeta(node.protocol);
               const code = regionOf(node.node_name);
@@ -382,7 +381,7 @@ function SubscriptionEditor({ candidates, onSave, onClose }: {
                   role="checkbox"
                   aria-checked={checked}
                   className={`sub-pick-item${checked ? " active" : ""}${occupied ? " is-occupied" : ""}`}
-                  disabled={occupied || (!checked && availableSelection.length >= 100)}
+                  disabled={occupied || (!checked && count >= 100)}
                   title={occupied ? `已属于「${node.subscription_name}」` : undefined}
                   onClick={() => toggle(node.user_id)}
                 >
@@ -400,7 +399,10 @@ function SubscriptionEditor({ candidates, onSave, onClose }: {
 
         <div className="modal-actions">
           <button className="btn ghost" type="button" onClick={onClose}>取消</button>
-          <button className="btn primary" type="submit" disabled={!availableSelection.length}><Plus size={15} />{busy ? "处理中…" : `创建订阅${availableSelection.length ? `（${availableSelection.length}）` : ""}`}</button>
+          <button className="btn primary" type="submit" disabled={!count}>
+            {subscription ? <Check size={15} /> : <Plus size={15} />}
+            {busy ? "处理中…" : `${subscription ? "保存" : "创建订阅"}${count ? `（${count}）` : ""}`}
+          </button>
         </div>
       </fieldset>
     </form>

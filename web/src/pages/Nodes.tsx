@@ -24,15 +24,12 @@ import {
   Gauge,
   Hash,
   KeyRound,
-  LayoutGrid,
-  List,
   MemoryStick,
   Network,
   Pencil,
   Plus,
   Radio,
   RotateCcw,
-  Rows3,
   Server,
   TerminalSquare,
   Trash2,
@@ -52,6 +49,7 @@ import { Card } from "../components/Card";
 import { EmptyState } from "../components/EmptyState";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
+import { useLayoutView, ViewSwitch } from "../components/ViewSwitch";
 import { Drawer } from "../components/Drawer";
 import { ChoiceGroup, DrawerActions, FormBlock, SwitchField } from "../components/DrawerForm";
 import "./management-redesign.css";
@@ -75,21 +73,6 @@ const emptyInput: NodeInput = {
   skip_udp_probe: false,
   ipv6_entry: "",
 };
-
-type NodeView = "card" | "compact" | "list";
-
-const NODE_VIEW_KEY = "fluxlite-nodes-view";
-
-const NODE_VIEW_OPTIONS = [
-  { id: "card", label: "宽松卡片", icon: LayoutGrid },
-  { id: "compact", label: "紧凑卡片", icon: Rows3 },
-  { id: "list", label: "横向列表", icon: List },
-] as const;
-
-function storedNodeView(): NodeView {
-  const saved = localStorage.getItem(NODE_VIEW_KEY);
-  return saved === "card" || saved === "compact" || saved === "list" ? saved : "list";
-}
 
 function v6Title(n: Node): string {
   return n.ipv6_entry
@@ -232,7 +215,7 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   const [editingProbe, setEditingProbe] = useState<ProbeMachine | null>(null);
   const [agentEnrolling, setAgentEnrolling] = useState(false);
   const [enrollDraft, setEnrollDraft] = useState<{ name: string; host: string } | null>(null);
-  const [view, setView] = useState<NodeView>(storedNodeView);
+  const [view, chooseView] = useLayoutView("fluxlite-nodes-view", "list");
   const [confirm, confirmDialog] = useConfirm();
 
   const order = useManualOrder({
@@ -262,11 +245,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
         </div>
       </div>
     );
-  }
-
-  function chooseView(next: NodeView) {
-    setView(next);
-    localStorage.setItem(NODE_VIEW_KEY, next);
   }
 
   const fail = (err: unknown) =>
@@ -491,24 +469,7 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
         title="机器"
         actions={
           <>
-            {nodes.length > 0 && (
-              <div className="segmented" role="group" aria-label="视图">
-                {NODE_VIEW_OPTIONS.map((option) => {
-                  const Icon = option.icon;
-                  return (
-                    <button
-                      key={option.id}
-                      className={view === option.id ? "active" : ""}
-                      title={option.label}
-                      aria-pressed={view === option.id}
-                      onClick={() => chooseView(option.id)}
-                    >
-                      <Icon size={15} />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {nodes.length > 0 && <ViewSwitch view={view} onChange={chooseView} />}
             {!telegram && <button className="btn" onClick={() => setAgentEnrolling(true)} title="在机器上装 agent，实时上报 CPU、内存、网速">
               <Radio size={15} />
               接入 agent

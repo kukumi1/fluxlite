@@ -16,7 +16,7 @@ import {
   ipv6DialAddress,
   ipv6Reachable,
 } from "../api";
-import { ArrowDown, ArrowUp, BarChart3, DoorOpen, Gauge, Globe, LayoutGrid, List, MapPin, Pencil, Play, Plus, Rows3, ShieldCheck, Signpost, Square, Trash2, Waypoints, X } from "lucide-react";
+import { ArrowDown, ArrowUp, BarChart3, DoorOpen, Gauge, Globe, MapPin, Pencil, Play, Plus, ShieldCheck, Signpost, Square, Trash2, Waypoints, X } from "lucide-react";
 import { Banner, Modal } from "../components/Modal";
 import { useConfirm } from "../components/ConfirmDialog";
 import { ActionButton } from "../components/ActionButton";
@@ -28,19 +28,10 @@ import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
 import { Drawer } from "../components/Drawer";
 import { ChoiceGroup, DrawerActions, FormBlock, SwitchField } from "../components/DrawerForm";
+import { useLayoutView, ViewSwitch } from "../components/ViewSwitch";
 import "./management-redesign.css";
 import { regionOf, toneOf } from "../lib/region";
 import { ageOf, describeAge, formatBytes, staleAfterMs } from "../lib/format";
-
-type ViewMode = "card" | "compact" | "list";
-
-const VIEW_KEY = "fluxlite-routes-view";
-
-const VIEW_OPTIONS = [
-  { id: "card", label: "宽松卡片", icon: LayoutGrid },
-  { id: "compact", label: "紧凑卡片", icon: Rows3 },
-  { id: "list", label: "横向列表", icon: List },
-] as const;
 
 type Family = "v4" | "v6";
 
@@ -53,11 +44,6 @@ const FAMILY_OPTIONS = [
 
 function storedFamily(): Family {
   return localStorage.getItem(FAMILY_KEY) === "v6" ? "v6" : "v4";
-}
-
-function storedView(): ViewMode {
-  const saved = localStorage.getItem(VIEW_KEY);
-  return saved === "card" || saved === "compact" || saved === "list" ? saved : "card";
 }
 
 // entryAddress is what a client actually points at: the entry node's reachable
@@ -250,7 +236,7 @@ export function Routes() {
   const [creating, setCreating] = useState(false);
   const [applyResult, setApplyResult] = useState<ApplyResult | null>(null);
   const [verifyReport, setVerifyReport] = useState<VerifyReport | null>(null);
-  const [view, setView] = useState<ViewMode>(storedView);
+  const [view, chooseView] = useLayoutView("fluxlite-routes-view", "card");
   const [family, setFamily] = useState<Family>(storedFamily);
   const [confirm, confirmDialog] = useConfirm();
 
@@ -258,11 +244,6 @@ export function Routes() {
     items: routes, setItems: setRoutes, save: api.reorderRoutes, reload: api.listRoutes, onError: setError,
     disabled: busyId !== null || creating || !!editing,
   });
-
-  function chooseView(next: ViewMode) {
-    setView(next);
-    localStorage.setItem(VIEW_KEY, next);
-  }
 
   function chooseFamily(next: Family) {
     setFamily(next);
@@ -558,24 +539,7 @@ export function Routes() {
         }
         actions={
           <>
-            {shown.length > 0 && (
-              <div className="segmented" role="group" aria-label="视图">
-                {VIEW_OPTIONS.map((option) => {
-                  const Icon = option.icon;
-                  return (
-                    <button
-                      key={option.id}
-                      className={view === option.id ? "active" : ""}
-                      title={option.label}
-                      aria-pressed={view === option.id}
-                      onClick={() => chooseView(option.id)}
-                    >
-                      <Icon size={15} />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {shown.length > 0 && <ViewSwitch view={view} onChange={chooseView} />}
             <button className="btn primary" disabled={order.pending} onClick={() => setCreating(true)}>
               <Plus size={15} />
               新建链路

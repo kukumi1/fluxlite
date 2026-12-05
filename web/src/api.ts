@@ -447,8 +447,9 @@ export const api = {
   listSubscriptionCandidates: () => request<{ nodes: SubscriptionCandidate[] }>("/subscriptions/candidates"),
   createSubscription: (input: SubscriptionInput) =>
     post<{ subscription: Subscription; token: string }>("/subscriptions", input),
-  updateSubscription: (id: number, input: Pick<SubscriptionInput, "name">) =>
-    request<Subscription>(`/subscriptions/${id}`, { method: "PATCH", body: JSON.stringify({ name: input.name }) }),
+  // Only the name and the nodes: a collection's policy lives on its nodes.
+  updateSubscription: (id: number, input: Partial<SubscriptionInput>) =>
+    request<Subscription>(`/subscriptions/${id}`, { method: "PATCH", body: JSON.stringify({ name: input.name, user_ids: input.user_ids }) }),
   setSubscriptionInfoNodes: (id: number, on: boolean) =>
     request<Subscription>(`/subscriptions/${id}`, { method: "PATCH", body: JSON.stringify({ info_nodes: on }) }),
   alertSettings: () => request<{ settings: AlertSettings; telegram_bound: boolean }>("/alerts/settings"),

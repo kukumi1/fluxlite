@@ -48,14 +48,19 @@ export function subscriptionName(name: string): string {
   return trimmed;
 }
 
-export function subscriptionInput(name: string, userIDs: number[], candidates: SubscriptionCandidate[]): SubscriptionInput {
+/** A node can be picked when it is free, or already in the subscription being edited. */
+export function pickable(candidate: SubscriptionCandidate, ownID?: number): boolean {
+  return candidate.subscription_id === null || candidate.subscription_id === ownID;
+}
+
+export function subscriptionInput(name: string, userIDs: number[], candidates: SubscriptionCandidate[], ownID?: number): SubscriptionInput {
   const trimmed = subscriptionName(name);
   if (userIDs.length < 1 || userIDs.length > 100) throw new Error("请选择 1–100 个已有节点");
   if (new Set(userIDs).size !== userIDs.length) throw new Error("不能重复选择节点");
   for (const id of userIDs) {
     const candidate = candidates.find((node) => node.user_id === id);
     if (!Number.isSafeInteger(id) || id < 1 || !candidate) throw new Error("所选节点已不可用，请刷新后重试");
-    if (candidate.subscription_id !== null) throw new Error(`「${candidate.name}」已属于「${candidate.subscription_name}」，请重新选择`);
+    if (!pickable(candidate, ownID)) throw new Error(`「${candidate.name}」已属于「${candidate.subscription_name}」，请重新选择`);
   }
   return { name: trimmed, user_ids: [...userIDs] };
 }

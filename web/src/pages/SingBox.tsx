@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Clock, Gauge, Info, Network, Pencil, Plus, QrCode, RefreshCw, RotateCcw, ScanSearch, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
+import { ChevronDown, CircleMinus, CirclePlus, Clock, Gauge, Info, Network, Pencil, Plus, QrCode, RefreshCw, RotateCcw, ScanSearch, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
 import { api, type Node, type SingBoxDiscovery, type SingBoxPortMove, type SingBoxUser, type SingBoxUserInput } from "../api";
 import { CopyButton } from "../components/CopyButton";
+import { DateField } from "../components/DateField";
 import { Flag } from "../components/Flag";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
+import { useLayoutView, ViewSwitch } from "../components/ViewSwitch";
 import { Banner, Modal } from "../components/Modal";
 import { useConfirm } from "../components/ConfirmDialog";
 import "./management-redesign.css";
@@ -89,6 +91,21 @@ function WhereLine({ user }: { user: SingBoxUser }) {
   );
 }
 
+/** What a node's cards and rows all show about its traffic. */
+function usageOf(user: SingBoxUser) {
+  const used = user.used_in + user.used_out;
+  const total = user.base_quota_bytes + user.top_up_bytes;
+  const pct = total > 0 ? Math.min(100, (used / total) * 100) : null;
+  return {
+    used,
+    total,
+    pct,
+    barTone: pct === null ? "" : pct >= 100 ? "err" : pct >= 85 ? "warn" : "",
+    periodLeft: Math.max(0, Math.ceil((new Date(user.period_ends_at).getTime() - Date.now()) / DAY)),
+    locked: user.status === "expired" || user.status === "exhausted",
+  };
+}
+
 function SummaryFigure({ icon: Icon, tone, label, value, note }: { icon: LucideIcon; tone: string; label: string; value: number; note?: string }) {
   return (
     <div className={`tone-${tone}`}>
@@ -131,6 +148,7 @@ export function SingBox() {
   const [editDownloadMbps, setEditDownloadMbps] = useState("0");
   const [externalOpen, setExternalOpen] = useState(false);
   const [scanNodeID, setScanNodeID] = useState(0);
+  const [view, chooseView] = useLayoutView("fluxlite-singbox-view", "card");
 
   async function load(selectDefaultNode = true) {
     try {
@@ -304,13 +322,70 @@ export function SingBox() {
     await action(() => api.resetSingBoxUser(user.id), "流量已重置");
   }
 
+  function enabledSwitch(user: SingBoxUser) {
+    const { locked } = usageOf(user);
+    return (
+      <button
+        className={`toggle-switch ${user.enabled ? "on" : ""}`}
+        role="switch"
+        aria-checked={user.enabled}
+        aria-label={user.enabled ? "关闭节点" : "开启节点"}
+        title={locked ? "额度用尽或已过期，先加量或延期" : user.enabled ? "关闭节点" : "开启节点"}
+        disabled={busy || locked}
+        onClick={() => void action(() => user.enabled ? api.stopSingBoxUser(user.id) : api.startSingBoxUser(user.id), user.enabled ? "已关闭" : "已开启")}
+      >
+        <span />
+      </button>
+    );
+  }
+
+  // Roomy cards spell out top-up and cut; the tighter layouts make them icons.
+  function nodeActions(user: SingBoxUser, roomy: boolean) {
+    const { total } = usageOf(user);
+    return (
+      <div className="sb-actions">
+        <div className="sb-actions-main">
+          <button className="btn sm export-btn" disabled={busy} onClick={() => void exportUser(user.id)}><QrCode size={14} />导出</button>
+          {roomy && <>
+            <button className="btn sm" disabled={busy} onClick={() => openQuotaDialog(user, false)}>加量</button>
+            <button className="btn sm" disabled={busy || total === 0} onClick={() => openQuotaDialog(user, false, true)}>减量</button>
+          </>}
+        </div>
+        <div className="sb-actions-side">
+          {!roomy && <>
+            <button className="btn sm ghost icon-action" aria-label="加量" title="加量" disabled={busy} onClick={() => openQuotaDialog(user, false)}><CirclePlus size={15} /></button>
+            <button className="btn sm ghost icon-action" aria-label="减量" title="减量" disabled={busy || total === 0} onClick={() => openQuotaDialog(user, false, true)}><CircleMinus size={15} /></button>
+          </>}
+          <button className="btn sm ghost icon-action" aria-label="客户端信息" title="客户端信息" disabled={busy} onClick={() => setInfoUser(user)}><Info size={15} /></button>
+          <button className="btn sm ghost icon-action" aria-label="清零本周期流量" title="清零本周期流量" disabled={busy} onClick={() => void resetUser(user)}><RotateCcw size={15} /></button>
+          <button className="btn sm ghost icon-action" aria-label="编辑" title="编辑" disabled={busy} onClick={() => openEditDialog(user)}><Pencil size={15} /></button>
+          <button className="btn sm ghost icon-action danger" aria-label="删除节点" title="删除节点" disabled={busy} onClick={() => void removeUser(user)}><Trash2 size={15} /></button>
+        </div>
+      </div>
+    );
+  }
+
+  function usageBlock(user: SingBoxUser) {
+    const { used, total, pct, barTone, periodLeft } = usageOf(user);
+    return (
+      <div className="sb-usage">
+        <div className="sb-usage-figure">
+          <b>{formatBytes(used)}</b>
+          <span>{total > 0 ? `/ ${formatBytes(total)}` : "不限额度"}</span>
+          {pct !== null && <em className={barTone}>{pct.toFixed(0)}%</em>}
+        </div>
+        <div className="progress">
+          {pct !== null && <div className={`progress-bar ${barTone}`} style={{ width: `${Math.max(pct, 1)}%` }} />}
+        </div>
+        <p className="sb-usage-meta" title={`本周期 ${formatDateTime(user.period_started_at)} 起，${formatDateTime(user.period_ends_at)} 结束`}>
+          本周期还剩 {periodLeft} 天 · {user.period_days} 天一周期
+        </p>
+      </div>
+    );
+  }
+
   function managedCard(user: SingBoxUser) {
-    const used = user.used_in + user.used_out;
-    const total = user.base_quota_bytes + user.top_up_bytes;
-    const pct = total > 0 ? Math.min(100, (used / total) * 100) : null;
-    const barTone = pct === null ? "" : pct >= 100 ? "err" : pct >= 85 ? "warn" : "";
-    const periodLeft = Math.max(0, Math.ceil((new Date(user.period_ends_at).getTime() - Date.now()) / DAY));
-    const locked = user.status === "expired" || user.status === "exhausted";
+    const compact = view === "compact";
     return (
       <article className={`sb-card tone-${toneOf(regionOf(user.node_name))}${user.enabled ? "" : " is-off"}`} key={user.id}>
         <header className="sb-card-head">
@@ -320,52 +395,48 @@ export function SingBox() {
             <WhereLine user={user} />
           </div>
           <span className={`pill ${statusTone(user)}`}><i />{statusLabel(user)}</span>
-          <button
-            className={`toggle-switch ${user.enabled ? "on" : ""}`}
-            role="switch"
-            aria-checked={user.enabled}
-            aria-label={user.enabled ? "关闭节点" : "开启节点"}
-            title={locked ? "额度用尽或已过期，先加量或延期" : user.enabled ? "关闭节点" : "开启节点"}
-            disabled={busy || locked}
-            onClick={() => void action(() => user.enabled ? api.stopSingBoxUser(user.id) : api.startSingBoxUser(user.id), user.enabled ? "已关闭" : "已开启")}
-          >
-            <span />
-          </button>
+          {enabledSwitch(user)}
         </header>
 
-        <div className="sb-usage">
-          <div className="sb-usage-figure">
+        {usageBlock(user)}
+
+        {compact ? (
+          <p className="sb-card-facts"><ExpiryChip value={user.expires_at} /><span>{rateLabel(user)}</span>{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>限速未生效</span>}</p>
+        ) : (
+          <dl className="leader-rows">
+            <div><dt>到期</dt><dd><ExpiryChip value={user.expires_at} /></dd></div>
+            <div><dt>限速</dt><dd>{rateLabel(user)}{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>未生效</span>}</dd></div>
+          </dl>
+        )}
+
+        {nodeActions(user, !compact)}
+      </article>
+    );
+  }
+
+  function managedRow(user: SingBoxUser) {
+    const { used, total, pct, barTone, periodLeft } = usageOf(user);
+    return (
+      <div role="listitem" key={user.id} className={`lane-row sb-lane tone-${toneOf(regionOf(user.node_name))}${user.enabled ? "" : " is-off"}`}>
+        <div className="sb-lane-ident">
+          <ProtocolBadge protocol={user.protocol} />
+          <div className="sb-card-title"><h3>{user.name}</h3><WhereLine user={user} /></div>
+        </div>
+        <div className="sb-lane-status"><span className={`pill ${statusTone(user)}`}><i />{statusLabel(user)}</span></div>
+        <div className="sb-lane-usage" title={`本周期 ${formatDateTime(user.period_started_at)} 起，${formatDateTime(user.period_ends_at)} 结束`}>
+          <div className="sb-lane-figure">
             <b>{formatBytes(used)}</b>
-            <span>{total > 0 ? `/ ${formatBytes(total)}` : "不限额度"}</span>
+            <span>{total > 0 ? `/ ${formatBytes(total)}` : "不限"}</span>
             {pct !== null && <em className={barTone}>{pct.toFixed(0)}%</em>}
           </div>
-          <div className="progress">
-            {pct !== null && <div className={`progress-bar ${barTone}`} style={{ width: `${Math.max(pct, 1)}%` }} />}
-          </div>
-          <p className="sb-usage-meta" title={`本周期 ${formatDateTime(user.period_started_at)} 起，${formatDateTime(user.period_ends_at)} 结束`}>
-            本周期还剩 {periodLeft} 天 · {user.period_days} 天一周期
-          </p>
+          <div className="progress">{pct !== null && <div className={`progress-bar ${barTone}`} style={{ width: `${Math.max(pct, 1)}%` }} />}</div>
+          <small>周期还剩 {periodLeft} 天</small>
         </div>
-
-        <dl className="leader-rows">
-          <div><dt>到期</dt><dd><ExpiryChip value={user.expires_at} /></dd></div>
-          <div><dt>限速</dt><dd>{rateLabel(user)}{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>未生效</span>}</dd></div>
-        </dl>
-
-        <div className="sb-actions">
-          <div className="sb-actions-main">
-            <button className="btn sm export-btn" disabled={busy} onClick={() => void exportUser(user.id)}><QrCode size={14} />导出</button>
-            <button className="btn sm" disabled={busy} onClick={() => openQuotaDialog(user, false)}>加量</button>
-            <button className="btn sm" disabled={busy || total === 0} onClick={() => openQuotaDialog(user, false, true)}>减量</button>
-          </div>
-          <div className="sb-actions-side">
-            <button className="btn sm ghost icon-action" aria-label="客户端信息" title="客户端信息" disabled={busy} onClick={() => setInfoUser(user)}><Info size={15} /></button>
-            <button className="btn sm ghost icon-action" aria-label="清零本周期流量" title="清零本周期流量" disabled={busy} onClick={() => void resetUser(user)}><RotateCcw size={15} /></button>
-            <button className="btn sm ghost icon-action" aria-label="编辑" title="编辑" disabled={busy} onClick={() => openEditDialog(user)}><Pencil size={15} /></button>
-            <button className="btn sm ghost icon-action danger" aria-label="删除节点" title="删除节点" disabled={busy} onClick={() => void removeUser(user)}><Trash2 size={15} /></button>
-          </div>
-        </div>
-      </article>
+        <div className="sb-lane-expiry"><ExpiryChip value={user.expires_at} /></div>
+        <div className="sb-lane-rate">{rateLabel(user)}{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>未生效</span>}</div>
+        <div className="sb-lane-switch">{enabledSwitch(user)}</div>
+        <div className="sb-lane-actions">{nodeActions(user, false)}</div>
+      </div>
     );
   }
 
@@ -392,7 +463,10 @@ export function SingBox() {
 
   return (
     <div className="management-page singbox-management">
-      <PageHeader title="节点" actions={<button className="btn primary" onClick={() => { setError(""); setCreating(true); }}><Plus size={15} />创建节点</button>} />
+      <PageHeader title="节点" actions={<>
+        {managedUsers.length > 0 && <ViewSwitch view={view} onChange={chooseView} />}
+        <button className="btn primary" onClick={() => { setError(""); setCreating(true); }}><Plus size={15} />创建节点</button>
+      </>} />
       {error && !creating && !editUser && !quotaDialog && <Banner kind="err">{error}</Banner>}
       {notice && <Banner kind="ok">{notice}</Banner>}
       {warning && <Banner kind="warn">{warning}</Banner>}
@@ -421,7 +495,12 @@ export function SingBox() {
           <button className="icon-btn" aria-label="刷新" title="刷新" onClick={() => void load()}><RefreshCw size={15} /></button>
         </header>
         {shownManaged.length > 0
-          ? <div className="sb-grid">{shownManaged.map(managedCard)}</div>
+          ? view === "list"
+            ? <div className="lane-list sb-lanes" role="list" aria-label="节点列表">
+                <div className="lane-head" aria-hidden="true"><span>节点</span><span>状态</span><span>本周期用量</span><span>到期</span><span>限速</span><span>开关</span><span>操作</span></div>
+                {shownManaged.map(managedRow)}
+              </div>
+            : <div className={`sb-grid${view === "compact" ? " dense" : ""}`}>{shownManaged.map(managedCard)}</div>
           : <p className="sb-empty">{managedUsers.length ? "没有符合筛选条件的节点。" : "还没有节点，点右上角「创建节点」部署第一个。"}</p>}
       </section>
 
@@ -584,7 +663,11 @@ export function SingBox() {
               <label>上行限速（Mbps）<input type="number" min={0} max={100000} placeholder="不限" value={editUploadMbps === "0" ? "" : editUploadMbps} onChange={(e) => setEditUploadMbps(e.target.value || "0")} /></label>
               <label>下行限速（Mbps）<input type="number" min={0} max={100000} placeholder="不限" value={editDownloadMbps === "0" ? "" : editDownloadMbps} onChange={(e) => setEditDownloadMbps(e.target.value || "0")} /></label>
             </div>
-            <label>连接过期时间<input type="datetime-local" value={expiryAt} onChange={(e) => setExpiryAt(e.target.value)} /></label>
+            <label>连接过期时间
+              <DateField withTime value={expiryAt} onChange={setExpiryAt} placeholder="永久" aria-label="连接过期时间"
+                min={toDateTimeLocal(new Date()).slice(0, 10)}
+                presets={[{ label: "+1 月", months: 1 }, { label: "+1 年", months: 12 }]} />
+            </label>
             <p className="field-hint flush">留空表示永久。</p>
             <div className="switch-row">
               <div><strong>启用节点</strong><span>关闭后机器上的服务停止，配置保留。</span></div>

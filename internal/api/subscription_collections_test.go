@@ -124,3 +124,74 @@ func TestCollectionHTTPContract(t *testing.T) {
 		t.Fatal("deleted real node", e)
 	}
 }
+
+// A collection's nodes can be changed after it is made: added, taken out,
+// never taken from another subscription, and the link stays the same.
+func TestCollectionMembersEdit(t *testing.T) {
+	srv, st, _, cookie := recoveryServer(t)
+	ctx := context.Background()
+	seal, e := cryptox.NewSealer(bytes.Repeat([]byte{3}, 32))
+	if e != nil {
+		t.Fatal(e)
+	}
+	srv.svc = service.New(st, seal, nil, nil, nil, nil, nil)
+	h := srv.Handler()
+	n := &model.Node{Name: "machine", Host: "192.0.2.10", SSHPort: 22, SSHUser: "root", AuthType: model.AuthPassword, AuthSecret: []byte("secret"), PortStart: 10000, PortEnd: 11000}
+	if e = st.CreateNode(ctx, n); e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now()
+	ids := make([]int64, 3)
+	for i := range ids {
+		u := &model.SingBoxUser{NodeID: n.ID, Name: fmt.Sprintf("node-%d", i), Port: 10001 + i, Protocol: model.SingBoxSS2022, Source: model.SingBoxManaged, Status: model.SingBoxStatusStopped, ServiceName: fmt.Sprintf("s%d", i), ConfigPath: fmt.Sprintf("c%d", i), ConfigBlob: []byte("x"), PeriodStartedAt: now, PeriodEndsAt: now.Add(time.Hour), PeriodDays: 30}
+		if e = st.CreateSingBoxUser(ctx, u); e != nil {
+			t.Fatal(e)
+		}
+		ids[i] = u.ID
+	}
+	create := func(name string, members []int64) int64 {
+		w := recoveryHTTP(t, h, "POST", "/api/subscriptions", cookie, "192.0.2.3", map[string]any{"name": name, "user_ids": members})
+		if w.Code != 201 {
+			t.Fatal(w.Code, w.Body)
+		}
+		var out struct{ Subscription struct{ ID int64 } }
+		if e := json.Unmarshal(w.Body.Bytes(), &out); e != nil {
+			t.Fatal(e)
+		}
+		return out.Subscription.ID
+	}
+	mine := create("mine", ids[:1])
+	other := create("other", ids[2:])
+	hashBefore, _, _ := st.SubscriptionTokenMaterial(ctx, mine)
+	url := fmt.Sprintf("/api/subscriptions/%d", mine)
+
+	w := recoveryHTTP(t, h, "PATCH", url, cookie, "192.0.2.3", map[string]any{"user_ids": []int64{ids[0], ids[1]}})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"user_id":%d`, ids[1])) {
+		t.Fatal("add", w.Code, w.Body)
+	}
+	w = recoveryHTTP(t, h, "PATCH", url, cookie, "192.0.2.3", map[string]any{"user_ids": []int64{ids[1]}, "name": "renamed"})
+	if w.Code != 200 {
+		t.Fatal("remove", w.Code, w.Body)
+	}
+	v, e := st.SubscriptionByID(ctx, mine)
+	if e != nil || v.Name != "renamed" || len(v.Members) != 1 || v.Members[0].UserID != ids[1] {
+		t.Fatalf("members %+v %v", v, e)
+	}
+	if hashAfter, _, _ := st.SubscriptionTokenMaterial(ctx, mine); !bytes.Equal(hashBefore, hashAfter) {
+		t.Fatal("the link changed")
+	}
+	if w = recoveryHTTP(t, h, "PATCH", url, cookie, "192.0.2.3", map[string]any{"user_ids": []int64{ids[1], ids[2]}}); w.Code != 409 {
+		t.Fatal("took another subscription's node", w.Code, w.Body)
+	}
+	if v, _ = st.SubscriptionByID(ctx, other); len(v.Members) != 1 || v.Members[0].UserID != ids[2] {
+		t.Fatal("the other subscription lost its node")
+	}
+	if v, _ = st.SubscriptionByID(ctx, mine); len(v.Members) != 1 {
+		t.Fatal("a refused change was half applied")
+	}
+	for _, bad := range [][]int64{{}, {ids[1], ids[1]}} {
+		if w = recoveryHTTP(t, h, "PATCH", url, cookie, "192.0.2.3", map[string]any{"user_ids": bad}); w.Code != 400 {
+			t.Fatal("bad selection accepted", bad, w.Code)
+		}
+	}
+}

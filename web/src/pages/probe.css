@@ -37,3 +37,16 @@
 .probe-machine-chips small { margin-left: 6px; opacity: 0.6; font-variant-numeric: tabular-nums; }
 .probe-run-col { width: 1%; white-space: nowrap; text-align: right; }
 .probe-machine-save { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+
+/* Price with its "free" switch sitting inside the pill. */
+.price-field { position: relative; display: block; }
+.price-field > input { padding-right: 64px; }
+.price-field > input:disabled { opacity: 0.6; }
+.price-field > button {
+  position: absolute; top: calc(50% + 3px); right: 6px; translate: 0 -50%;
+  height: 28px; padding: 0 11px; border: 0; border-radius: 999px;
+  background: var(--muted); color: var(--muted-foreground); font: inherit; font-size: 12px; cursor: pointer;
+}
+.price-field > button:hover:not(.active) { color: var(--foreground); }
+.price-field > button.active { background: var(--ink); color: var(--signal); }
+.dark .price-field > button.active { background: var(--signal); color: #16171a; }

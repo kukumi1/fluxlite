@@ -38,6 +38,7 @@ type SubscriptionPatch struct {
 	QuotaBytes *int64          `json:"quota_bytes"`
 	ExpiresAt  json.RawMessage `json:"expires_at"`
 	InfoNodes  *bool           `json:"info_nodes"`
+	UserIDs    *[]int64        `json:"user_ids"`
 }
 
 func newSubscriptionToken() (string, []byte, error) {
@@ -49,6 +50,21 @@ func newSubscriptionToken() (string, []byte, error) {
 	h := sha256.Sum256([]byte(t))
 	return t, h[:], nil
 }
+// validNodeSelection is 1..100 distinct node IDs, as a collection holds.
+func validNodeSelection(ids []int64) error {
+	if len(ids) < 1 || len(ids) > 100 {
+		return errors.New("require 1..100 existing node IDs without group policy")
+	}
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return errors.New("invalid or duplicate node selection")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
 func (s *Service) ListSubscriptions(ctx context.Context) ([]*store.Subscription, error) {
 	return s.store.ListSubscriptions(ctx)
 }
@@ -56,15 +72,11 @@ func (s *Service) CreateSubscription(ctx context.Context, in SubscriptionInput) 
 	if err := model.ValidateDisplayName(in.Name); err != nil {
 		return nil, "", err
 	}
-	if len(in.UserIDs) < 1 || len(in.UserIDs) > 100 || len(in.Entries) > 0 || in.QuotaBytes != 0 || in.ExpiresAt != nil {
+	if len(in.Entries) > 0 || in.QuotaBytes != 0 || in.ExpiresAt != nil {
 		return nil, "", errors.New("require 1..100 existing node IDs without group policy")
 	}
-	seen := map[int64]bool{}
-	for _, id := range in.UserIDs {
-		if id <= 0 || seen[id] {
-			return nil, "", errors.New("invalid or duplicate node selection")
-		}
-		seen[id] = true
+	if err := validNodeSelection(in.UserIDs); err != nil {
+		return nil, "", err
 	}
 	token, hash, err := newSubscriptionToken()
 	if err != nil {
@@ -200,13 +212,23 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, p Subscripti
 		return nil, e
 	}
 	if v.Mode == "collection" {
-		if (p.Name == nil && p.InfoNodes == nil) || p.Enabled != nil || p.QuotaBytes != nil || p.ExpiresAt != nil {
+		if (p.Name == nil && p.InfoNodes == nil && p.UserIDs == nil) || p.Enabled != nil || p.QuotaBytes != nil || p.ExpiresAt != nil {
 			return nil, ErrSubscriptionPolicy
 		}
 		if p.Name != nil {
 			if e = model.ValidateDisplayName(*p.Name); e != nil {
 				return nil, e
 			}
+		}
+		if p.UserIDs != nil {
+			if e = validNodeSelection(*p.UserIDs); e != nil {
+				return nil, e
+			}
+			if e = s.store.SetSubscriptionCollectionMembers(ctx, id, *p.UserIDs); e != nil {
+				return nil, e
+			}
+		}
+		if p.Name != nil {
 			v.Name = strings.TrimSpace(*p.Name)
 			if e = s.store.RenameSubscription(ctx, id, v.Name); e != nil {
 				return nil, e
@@ -218,9 +240,12 @@ func (s *Service) UpdateSubscription(ctx context.Context, id int64, p Subscripti
 				return nil, e
 			}
 		}
+		if p.UserIDs != nil {
+			return s.store.SubscriptionByID(ctx, id)
+		}
 		return v, nil
 	}
-	if p.InfoNodes != nil {
+	if p.InfoNodes != nil || p.UserIDs != nil {
 		return nil, ErrSubscriptionPolicy
 	}
 	if p.Name != nil {

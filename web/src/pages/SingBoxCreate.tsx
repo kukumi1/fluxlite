@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Plus, Settings2 } from "lucide-react";
 import type { Node, SingBoxCipher, SingBoxProtocol, SingBoxUserInput } from "../api";
+import { DateField } from "../components/DateField";
 import { Flag } from "../components/Flag";
 import { Banner, Modal } from "../components/Modal";
 import { regionOf } from "../lib/region";
@@ -177,17 +178,19 @@ export function CreateNodeDialog({ nodes, input, onChange, busy, error, onCreate
                 {label}
               </button>
             ))}
-            <label className="preset-custom date">
-              <input
-                type="datetime-local"
+            <div className="preset-date">
+              <DateField
+                withTime
                 aria-label="自定义到期时间"
+                placeholder="自定义日期"
+                min={toDateTimeLocal(new Date()).slice(0, 10)}
                 value={input.expires_at ?? ""}
-                onChange={(e) => {
-                  setExpiryDays(e.target.value ? null : 0);
-                  set("expires_at", e.target.value);
+                onChange={(value) => {
+                  setExpiryDays(value ? null : 0);
+                  set("expires_at", value);
                 }}
               />
-            </label>
+            </div>
           </div>
         </div>
 

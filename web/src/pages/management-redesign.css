@@ -780,7 +780,6 @@
 .dialog-form .preset-custom:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 18%, transparent); }
 .dialog-form .preset-custom input,
 .dialog-form .preset-custom input:focus { flex: 1; min-width: 0; margin: 0; padding: 8px 0 8px 14px; border: 0; background: transparent; box-shadow: none; font-size: 13px; }
-.dialog-form .preset-custom.date { min-width: 210px; padding-right: 6px; }
 
 .advanced-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
 .advanced-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1218,3 +1217,65 @@
 .expiry-chip small { margin-left: 2px; opacity: 0.7; font-size: 10.5px; }
 /* Five figures share one row on a laptop screen; they wrap only below. */
 .stat-strip { column-gap: clamp(16px, 2vw, 48px); }
+
+.sub-member-remove { display: grid; place-items: center; flex: none; width: 28px; height: 28px; margin-left: 4px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted-foreground); opacity: 0.55; transition: opacity .15s, background .15s, color .15s; }
+.sub-member:hover .sub-member-remove { opacity: 1; }
+.sub-member-remove:hover:not(:disabled), .sub-member-remove:focus-visible { opacity: 1; background: color-mix(in srgb, var(--err) 12%, var(--card)); color: var(--err); }
+.sub-member-remove:disabled { opacity: 0.25; cursor: not-allowed; }
+
+.preset-row > .preset-date { flex: 1; min-width: 200px; }
+.preset-row > .preset-date .date-field { margin-top: 0; }
+.preset-row > .preset-date .date-field-trigger { height: 36px; font-size: 13px; }
+
+/* Node page: compact cards and one row per node. */
+.sb-grid.dense { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.sb-grid.dense .sb-card { gap: 10px; padding: 14px 16px 12px; }
+.sb-grid.dense .sb-usage { padding: 10px 12px 9px; border-radius: 14px; }
+.sb-grid.dense .sb-usage-figure b { font-size: 20px; }
+.sb-grid.dense .sb-usage-meta { display: none; }
+/* Online goes without saying in the tight cards; anything else still shows. */
+.sb-grid.dense .sb-card-head .pill.ok { display: none; }
+.sb-card-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-foreground); }
+.sb-grid.dense .sb-actions { gap: 4px; }
+.sb-grid.dense .sb-actions .icon-action { width: 30px; height: 30px; }
+
+.sb-lanes { --lane-actions: 250px; }
+.sb-lanes .lane-head,
+.sb-lanes .sb-lane { grid-template-columns: minmax(200px, 1.5fr) 82px minmax(150px, 1.2fr) 104px minmax(90px, 0.7fr) 52px var(--lane-actions); }
+.sb-lanes .sb-lane { display: grid; align-items: center; gap: 16px; padding: 12px 14px 12px 22px; }
+.sb-lanes .sb-lane.is-off { opacity: 0.72; }
+.sb-lanes .lane-row::before { background: var(--tone, var(--border)); }
+.sb-lane-ident { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sb-lane-ident .proto-badge { flex: none; width: 36px; height: 36px; border-radius: 12px; font-size: 10.5px; }
+.sb-lane .sb-card-title h3 { font-size: 14.5px; }
+.sb-lane-usage { min-width: 0; }
+.sb-lane-figure { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.sb-lane-figure b { font-size: 15px; font-weight: 500; letter-spacing: -0.02em; }
+.sb-lane-figure span { font-size: 11.5px; color: var(--muted-foreground); white-space: nowrap; }
+.sb-lane-figure em { margin-left: auto; font-family: var(--font-mono); font-size: 11px; font-style: normal; color: var(--muted-foreground); }
+.sb-lane-figure em.warn { color: var(--warn); }
+.sb-lane-figure em.err { color: var(--err); }
+.sb-lane-usage .progress { height: 5px; margin: 6px 0 4px; background: var(--muted); }
+.sb-lane-usage .progress-bar:not(.warn):not(.err) { background: var(--tone-ink, var(--foreground)); }
+.sb-lane-usage small { font-size: 11px; color: var(--muted-foreground); }
+.sb-lane-expiry .expiry-chip { background: var(--muted); }
+.sb-lane-rate { display: flex; flex-wrap: wrap; gap: 4px; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.sb-lane-actions .sb-actions { flex-wrap: nowrap; justify-content: flex-end; margin: 0; }
+.sb-lane-actions .sb-actions-side { flex-wrap: nowrap; gap: 0; }
+.sb-lane-actions .export-btn { border-color: var(--ink); background: var(--ink); color: var(--ink-text); }
+.sb-lane-actions .export-btn:hover:not(:disabled) { background: var(--ink-2); color: var(--signal); }
+.sb-lane-actions .sb-actions .btn.ghost:hover:not(:disabled) { background: var(--muted); }
+
+@media (max-width: 1240px) {
+  .sb-lanes .lane-head { display: none; }
+  .sb-lanes .sb-lane { grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px 14px; }
+  .sb-lane-ident { grid-column: 1; }
+  .sb-lane-status { grid-column: 2; grid-row: 1; }
+  .sb-lane-switch { grid-column: 3; grid-row: 1; }
+  .sb-lane-usage { grid-column: 1 / -1; }
+  .sb-lane-expiry, .sb-lane-rate { grid-row: 3; }
+  .sb-lane-expiry { grid-column: 1; }
+  .sb-lane-rate { grid-column: 2 / -1; justify-content: flex-end; }
+  .sb-lane-actions { grid-column: 1 / -1; }
+  .sb-lane-actions .sb-actions { justify-content: space-between; }
+}

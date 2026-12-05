@@ -36,9 +36,9 @@ test("empty or absent membership does not infer membership from candidates", () 
   for (const members of [[], null, undefined]) assert.deepEqual(subscriptionMemberDetails(members, candidates), []);
 });
 
-test("member dialog is read-only, accessible, scrollable, and uses shared dismiss controls", () => {
+test("member dialog lists every node, removes one at a time, and uses shared dismiss controls", () => {
   const source = readFileSync(new URL("../src/pages/Subscriptions.tsx", import.meta.url), "utf8");
-  const dialog = source.slice(source.indexOf("function SubscriptionMembers("), source.indexOf("function SubscriptionNameEditor("));
+  const dialog = source.slice(source.indexOf("function SubscriptionMembers("), source.indexOf("function SubscriptionEditor("));
   const modal = readFileSync(new URL("../src/components/Modal.tsx", import.meta.url), "utf8");
   assert.match(source, /aria-label=\{`查看「\$\{subscription.name\}」/);
   assert.match(source, /onClick=\{\(\) => setViewingMembers\(subscription\)\}/);
@@ -46,7 +46,9 @@ test("member dialog is read-only, accessible, scrollable, and uses shared dismis
   assert.match(dialog, /<Modal title=\{subscription.name\} subtitle=\{`收录了 \$\{members.length\} 个节点`\} onClose=\{onClose\}/);
   assert.match(dialog, /此订阅暂无节点/);
   // Every member keeps its name, machine, protocol and port: the row component receives the full detail.
-  assert.match(dialog, /members\.map\(\(member\) => <MemberRow key=\{member\.user_id\} \{\.\.\.member\} \/>\)/);
+  assert.match(dialog, /members\.map\(\(member\) => <MemberRow key=\{member\.user_id\} \{\.\.\.member\}/);
+  // The last node cannot be taken out: a subscription holds at least one.
+  assert.match(dialog, /onRemove=\{last \|\| busy \? undefined/);
   const row = source.slice(source.indexOf("function MemberRow("), source.indexOf("function SummaryFigure("));
   for (const field of ["{name}", "{machine}", "meta.short", ":{port}"]) assert.ok(row.includes(field), field);
   assert.doesNotMatch(dialog, /api\.|token|onSave|<input|<form/);
@@ -64,6 +66,7 @@ test("collection selection accepts only existing unoccupied nodes and trimmed na
   assert.throws(() => subscriptionInput("自用", [1, 1], candidates));
   assert.throws(() => subscriptionInput("自用", [99], candidates));
   assert.throws(() => subscriptionInput("自用", [2], candidates), /朋友/);
+  assert.deepEqual(subscriptionInput("朋友", [1, 2], candidates, 7).user_ids, [1, 2], "editing keeps the subscription's own nodes");
   assert.throws(() => subscriptionInput("自用", [NaN], candidates));
   const many = Array.from({ length: 101 }, (_, i) => ({ ...candidates[0], user_id: i + 1 }));
   assert.equal(subscriptionInput("自用", many.slice(0, 100).map(n => n.user_id), many).user_ids.length, 100);
@@ -168,9 +171,9 @@ test("subscription UI exposes member details and four collection actions with oc
   // Two ways into the member list (count chip, "还有 N 个") plus the four collection actions.
   assert.equal((cards.match(/<button /g) ?? []).length, 6);
   assert.equal((cards.match(/setViewingMembers\(subscription\)/g) ?? []).length, 2);
-  for (const action of ["setRenaming(subscription)", "viewLink(subscription)", "resetToken(subscription)", "remove(subscription)"]) assert.ok(cards.includes(action), action);
+  for (const action of ["setEditor(subscription)", "viewLink(subscription)", "resetToken(subscription)", "remove(subscription)"]) assert.ok(cards.includes(action), action);
   assert.doesNotMatch(source, /quota_bytes|expires_at|subscriptionPort|subscriptionSNI|exportSingBoxUser|previewSubscription/);
-  assert.match(source, /useState<number\[\]>\(\[\]\)/);
+  assert.match(source, /useState<number\[\]>\(\(\) => subscription\?\.members\.map\(\(m\) => m\.user_id\) \?\? \[\]\)/);
   assert.match(source, /aria-checked=\{checked\}/);
   assert.match(source, /disabled=\{occupied/);
   assert.match(source, /已属于/);
@@ -189,7 +192,7 @@ test("subscription rename validates trimmed Unicode names independently of membe
   assert.throws(() => subscriptionName("😀".repeat(65)), /64/);
 });
 
-test("subscription rename PATCH sends only name and preserves server errors", async () => {
+test("subscription PATCH sends only the name and nodes and preserves server errors", async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
   const calls = [];
@@ -206,28 +209,27 @@ test("subscription rename PATCH sends only name and preserves server errors", as
       assert.equal(url, "/api/subscriptions/7");
       assert.equal(init.method, "PATCH");
       assert.equal(init.credentials, "same-origin");
-      assert.deepEqual(Object.keys(JSON.parse(init.body)), ["name"]);
     }
+    assert.deepEqual(JSON.parse(calls[0].init.body), { name: "新名称", user_ids: [99] }, "policy fields never go out");
+    assert.deepEqual(Object.keys(JSON.parse(calls[1].init.body)), ["name"]);
   } finally { globalThis.fetch = originalFetch; globalThis.window = originalWindow; }
 });
 
-test("rename modal is prefilled, blocks duplicate saves, retains failures, and updates names only", () => {
+test("the editor is prefilled from the subscription, blocks duplicate saves, and keeps the link", () => {
   const source = readFileSync(new URL("../src/pages/Subscriptions.tsx", import.meta.url), "utf8");
-  const rename = source.slice(source.indexOf("async function rename("), source.indexOf("  const memberCount"));
-  const editor = source.slice(source.indexOf("function SubscriptionNameEditor("), source.indexOf("function SubscriptionEditor("));
-  assert.match(source, /aria-label="修改名称"[^>]*onClick=\{\(\) => setRenaming\(subscription\)\}/);
-  assert.match(source, /name=\{renaming\.name\}/);
-  assert.match(editor, /useState\(initialName\)/);
+  const save = source.slice(source.indexOf("async function save("), source.indexOf("async function setInfoNodes("));
+  const editor = source.slice(source.indexOf("function SubscriptionEditor("));
+  assert.match(source, /onClick=\{\(\) => setEditor\(subscription\)\}/);
+  assert.match(editor, /useState\(subscription\?\.name \?\? ""\)/);
   assert.match(editor, /if \(pending\.current\) return/);
   assert.match(editor, /fieldset disabled=\{busy\}/);
-  assert.match(editor, /onSave\(subscriptionName\(name\)\)/);
+  assert.match(editor, /subscriptionInput\(name, availableSelection, candidates, ownID\)/);
   assert.match(editor, /catch \(cause\) \{ setError\(message\(cause\)\); \}/);
-  assert.match(editor, /if \(!pending\.current\) onClose\(\)/);
-  assert.match(rename, /await api\.updateSubscription\(renaming\.id, \{ name \}\)/);
-  assert.match(rename, /setSubscriptions/);
-  assert.match(rename, /setIssued/);
-  assert.match(rename, /await load\(\)/);
-  assert.doesNotMatch(rename, /resetToken|resetSubscriptionToken|user_ids|members:/);
+  assert.match(editor, /if \(!busy\) onClose\(\)/);
+  assert.match(save, /await api\.updateSubscription\(existing\.id, input\)/);
+  assert.match(save, /await load\(\)/);
+  // Editing never issues a new link.
+  assert.doesNotMatch(save.slice(0, save.indexOf("} else {")), /resetSubscriptionToken|createSubscription|token/);
 });
 
 test("subscription node choices are labelled checkboxes with readable touch-target styles", () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Copy, KeyRound } from "lucide-react";
 import { api, ApiError, type ProbeEnroll, type ProbeMachine, type ProbeTask } from "../api";
+import { DateField } from "../components/DateField";
 import { Banner, Modal } from "../components/Modal";
 
 const GB = 1024 ** 3;
@@ -19,11 +20,42 @@ function flagEmoji(code: string): string {
   return String.fromCodePoint(...[...letters].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
 }
 
+// Komari wrote "2027-09-24 00:00:00+00:00", which not every browser reads;
+// with a T it is plain ISO 8601. The day is the UTC one it was saved as.
+function expiryDay(value: string | null | undefined): string {
+  if (!value) return "";
+  const date = new Date(value.trim().replace(" ", "T"));
+  return Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000 ? "" : date.toISOString().slice(0, 10);
+}
+
 const message = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
 
 const TRAFFIC_TYPES: ReadonlyArray<readonly [string, string]> = [
   ["max", "上下行取大"], ["sum", "上下行相加"], ["up", "只算上行"], ["down", "只算下行"], ["min", "上下行取小"],
 ];
+
+/** The currencies the public page can convert, stored as their symbol. */
+const CURRENCIES: ReadonlyArray<readonly [string, string]> = [
+  ["¥", "人民币 CNY"], ["$", "美元 USD"], ["€", "欧元 EUR"], ["£", "英镑 GBP"], ["HK$", "港币 HKD"],
+  ["NT$", "新台币 TWD"], ["JP¥", "日元 JPY"], ["S$", "新加坡元 SGD"], ["A$", "澳元 AUD"], ["C$", "加元 CAD"],
+];
+
+/** Billing periods in days, as Komari stored them; a value near one (92 for
+ *  a quarter) reads as that period and is kept until another is chosen. */
+const CYCLES: ReadonlyArray<{ days: number; label: string; from: number; to: number }> = [
+  { days: 30, label: "月付", from: 28, to: 31 },
+  { days: 92, label: "季付", from: 89, to: 93 },
+  { days: 184, label: "半年付", from: 180, to: 186 },
+  { days: 365, label: "年付", from: 365, to: 366 },
+  { days: 730, label: "两年付", from: 730, to: 731 },
+  { days: -1, label: "一次性", from: -1, to: -1 },
+];
+
+function cycleChoice(raw: string): string {
+  const days = Number(raw);
+  if (!raw || days === 0) return "0";
+  return String(CYCLES.find((c) => days >= c.from && days <= c.to)?.days ?? days);
+}
 
 /** A panel machine a probe machine can be paired with. */
 export interface PairableNode {
@@ -42,11 +74,12 @@ export function MachineDialog({ machine, nodes, onClose, onSaved }: { machine: P
     group: d.group ?? "",
     tags: d.tags ?? "",
     public_remark: d.public_remark ?? "",
-    price: d.price ? String(d.price) : "",
-    currency: d.currency || "$",
+    price: d.price && d.price > 0 ? String(d.price) : "",
+    free: d.price === -1,
+    currency: d.currency || "¥",
     billing_cycle: d.billing_cycle ? String(d.billing_cycle) : "",
     auto_renewal: d.auto_renewal ?? false,
-    expired_at: d.expired_at ? new Date(d.expired_at).toISOString().slice(0, 10) : "",
+    expired_at: expiryDay(d.expired_at),
     traffic_limit: d.traffic_limit ? String(Math.round((d.traffic_limit / GB) * 100) / 100) : "",
     traffic_limit_type: d.traffic_limit_type || "max",
   });
@@ -68,8 +101,8 @@ export function MachineDialog({ machine, nodes, onClose, onSaved }: { machine: P
           group: form.group.trim(),
           tags: form.tags.trim(),
           public_remark: form.public_remark,
-          price: Number(form.price) || 0,
-          currency: form.currency.trim() || "$",
+          price: form.free ? -1 : Number(form.price) || 0,
+          currency: form.currency,
           billing_cycle: Number(form.billing_cycle) || 0,
           auto_renewal: form.auto_renewal,
           expired_at: form.expired_at ? new Date(form.expired_at + "T00:00:00Z").toISOString() : null,
@@ -95,10 +128,33 @@ export function MachineDialog({ machine, nodes, onClose, onSaved }: { machine: P
           <label>地区<input value={form.region} onChange={set("region")} placeholder="两位国家代码，如 JP、SG" maxLength={2} /></label>
           <label>分组<input value={form.group} onChange={set("group")} /></label>
           <label>标签<input value={form.tags} onChange={set("tags")} placeholder="多个用 ; 分开" /></label>
-          <label>价格<input inputMode="decimal" value={form.price} onChange={set("price")} placeholder="0 表示免费" /></label>
-          <label>币种<input value={form.currency} onChange={set("currency")} maxLength={8} /></label>
-          <label>计费周期（天）<input inputMode="numeric" value={form.billing_cycle} onChange={set("billing_cycle")} placeholder="30、365…" /></label>
-          <label>到期日<input type="date" value={form.expired_at} onChange={set("expired_at")} /></label>
+          <label>价格
+            <span className="price-field">
+              <input inputMode="decimal" value={form.free ? "" : form.price} onChange={set("price")} disabled={form.free} placeholder={form.free ? "免费" : "不填不显示"} />
+              <button type="button" className={form.free ? "active" : ""} aria-pressed={form.free} title="公开页显示为「免费」"
+                onClick={() => setForm({ ...form, free: !form.free })}>免费</button>
+            </span>
+          </label>
+          <label>币种
+            <select value={form.currency} onChange={set("currency")} disabled={form.free}>
+              {!CURRENCIES.some(([symbol]) => symbol === form.currency) && <option value={form.currency}>原值：{form.currency}</option>}
+              {CURRENCIES.map(([symbol, name]) => <option key={symbol} value={symbol}>{symbol}　{name}</option>)}
+            </select>
+          </label>
+          <label>计费周期
+            <select value={cycleChoice(form.billing_cycle)} onChange={(e) => setForm({ ...form, billing_cycle: e.target.value })}>
+              <option value="0">不设</option>
+              {CYCLES.map((c) => <option key={c.days} value={c.days}>{c.label}</option>)}
+              {!["0", ...CYCLES.map((c) => String(c.days))].includes(cycleChoice(form.billing_cycle)) && (
+                <option value={cycleChoice(form.billing_cycle)}>自定义：{form.billing_cycle} 天</option>
+              )}
+            </select>
+          </label>
+          <label>到期日
+            <DateField value={form.expired_at} onChange={(expired_at) => setForm({ ...form, expired_at })}
+              placeholder={Number(form.billing_cycle) === -1 ? "一次性，可不填" : "选择日期"} aria-label="到期日"
+              presets={[{ label: "+1 月", months: 1 }, { label: "+1 年", months: 12 }]} />
+          </label>
           <label>流量上限（GB）<input inputMode="decimal" value={form.traffic_limit} onChange={set("traffic_limit")} placeholder="0 表示不限" /></label>
           <label>流量计算
             <select value={form.traffic_limit_type} onChange={set("traffic_limit_type")}>

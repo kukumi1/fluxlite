@@ -26,7 +26,9 @@ func TestSingBoxUnitCommandsValidateNamespace(t *testing.T) {
 }
 
 func TestSingBoxAvailabilityBootPolicy(t *testing.T) {
-	shell := "sh"
+	// bash, not sh: the mocks are named rc-update and rc-service, and dash
+	// (Debian and Ubuntu's sh) refuses a hyphen in a function name.
+	shell := "bash"
 	if runtime.GOOS == "windows" {
 		shell = "C:/Program Files/Git/bin/bash.exe"
 		if _, err := os.Stat(shell); err != nil {

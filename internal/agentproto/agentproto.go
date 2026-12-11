@@ -44,10 +44,16 @@ const (
 const (
 	CommandUpgrade = "upgrade"
 	CommandAudit   = "audit"
+	CommandProbe   = "probe"
 )
 
-// ErrUnsupported is the result error for a command the agent does not know.
-const ErrUnsupported = "unsupported"
+// Result errors with a fixed meaning. ErrUnsupported answers a command the
+// agent does not know; ErrBusy one it has no room to run right now. Either
+// way the panel does the work another way.
+const (
+	ErrUnsupported = "unsupported"
+	ErrBusy        = "busy"
+)
 
 // Message is one frame in either direction. Exactly the field named by Type
 // is set.
@@ -82,6 +88,7 @@ type Command struct {
 	Name    string        `json:"name"`
 	Upgrade *Upgrade      `json:"upgrade,omitempty"`
 	Audit   *AuditRequest `json:"audit,omitempty"`
+	Probe   *ProbeRequest `json:"probe,omitempty"`
 }
 
 // Upgrade tells the agent to replace itself with the panel's build. The agent
@@ -98,6 +105,23 @@ type Result struct {
 	OK    bool         `json:"ok"`
 	Error string       `json:"error,omitempty"`
 	Audit *AuditReport `json:"audit,omitempty"`
+	Probe *ProbeResult `json:"probe,omitempty"`
+}
+
+// ProbeRequest times a TCP connect from the node, as the panel's SSH probe
+// does: the name is resolved before the clock starts, and every resolved
+// address is tried in order, each for at most Timeout.
+type ProbeRequest struct {
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	TimeoutMS int    `json:"timeout_ms"`
+}
+
+// ProbeResult answers a ProbeRequest. LatencyMS is set only when OK: a failed
+// connect's timing says nothing about the link.
+type ProbeResult struct {
+	OK        bool `json:"ok"`
+	LatencyMS int  `json:"latency_ms,omitempty"`
 }
 
 // AuditRequest is one round of the traffic audit on a node: find the sing-box

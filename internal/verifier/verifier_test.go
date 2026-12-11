@@ -1,6 +1,8 @@
 package verifier
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -8,6 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kukumi1/fluxlite/internal/model"
+	"github.com/kukumi1/fluxlite/internal/sshx"
 )
 
 // runProbe executes the generated script the way a node's shell would, so the
@@ -190,5 +196,49 @@ func TestTCPProbeBashBranchNeverReportsOkOnRefusal(t *testing.T) {
 
 	if fields := runProbeWithoutPython3(t, "127.0.0.1", port); fields[0] != "fail" {
 		t.Fatalf("端口没人监听，判定必须是 fail，实际 %q", fields)
+	}
+}
+
+type noNodes struct{}
+
+func (noNodes) NodeByID(context.Context, int64) (*model.Node, error) {
+	return nil, errors.New("no such node")
+}
+
+// 有 agent 的机器由 agent 计时，结论原样采用：连不上就是失败，不再走 SSH 重测。
+// agent 问不到时（不在线、忙、旧版本）才改走 SSH。
+func TestReachabilityGoesThroughTheAgent(t *testing.T) {
+	via := int64(99)
+	node := &model.Node{ID: 7, Name: "n", ViaNodeID: &via}
+	v := New(sshx.NewPool(sshx.NewDialer(noNodes{}, nil, nil, time.Second)))
+
+	var asked []int64
+	answer := func(ok bool, ms int, err error) AgentProbe {
+		return func(_ context.Context, nodeID int64, host string, port int, timeout time.Duration) (bool, int, error) {
+			if host != "next.example" || port != 443 || timeout != probeTimeoutSeconds*time.Second {
+				t.Errorf("探测参数不对: %s %d %s", host, port, timeout)
+			}
+			asked = append(asked, nodeID)
+			return ok, ms, err
+		}
+	}
+
+	v.UseAgents(answer(true, 42, nil))
+	if c := v.checkReachable(context.Background(), node, "next.example", 443, "hop"); c.Verdict != VerdictPass || c.LatencyMS == nil || *c.LatencyMS != 42 {
+		t.Fatalf("agent 连通应直接采用: %+v", c)
+	}
+
+	v.UseAgents(answer(false, 0, nil))
+	if c := v.checkReachable(context.Background(), node, "next.example", 443, "hop"); c.Verdict != VerdictFail || c.LatencyMS != nil {
+		t.Fatalf("agent 连不上应判失败且不带延迟: %+v", c)
+	}
+
+	v.UseAgents(answer(false, 0, errors.New("agent not connected")))
+	c := v.checkReachable(context.Background(), node, "next.example", 443, "hop")
+	if c.Verdict != VerdictUnknown || !strings.Contains(c.Detail, "cannot reach node") {
+		t.Fatalf("agent 问不到时应改走 SSH: %+v", c)
+	}
+	if len(asked) != 3 || asked[0] != 7 {
+		t.Fatalf("应按机器问 agent: %v", asked)
 	}
 }

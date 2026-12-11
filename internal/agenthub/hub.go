@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -205,7 +206,12 @@ func (h *Hub) keepalive(ctx context.Context, cancel context.CancelFunc, s *sessi
 			err := s.conn.Ping(pctx)
 			pcancel()
 			if err != nil {
-				h.log.Warn("agent stopped answering pings", "node", s.nodeID, "error", err)
+				// A connection closed by its other half — the agent leaving
+				// to upgrade, or a replacement — can race a ping; that is
+				// not an agent that stopped answering.
+				if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+					h.log.Warn("agent stopped answering pings", "node", s.nodeID, "error", err)
+				}
 				_ = s.conn.CloseNow()
 				cancel()
 				return

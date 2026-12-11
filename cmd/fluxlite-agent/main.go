@@ -1,9 +1,9 @@
 // Command fluxlite-agent runs on a node and keeps a connection open to the
 // panel that installed it, pushing the node's resource usage every few
-// seconds and answering the traffic audit's reads of the sing-box logs. It
-// forwards no traffic and runs no commands of the panel's choosing:
-// forwarding stays with realm and sing-box, which keep running whatever
-// happens to the agent.
+// seconds, answering the traffic audit's reads of the sing-box logs and
+// timing the route probes' TCP connects. It forwards no traffic and runs no
+// commands of the panel's choosing: forwarding stays with realm and sing-box,
+// which keep running whatever happens to the agent.
 package main
 
 import (
@@ -27,6 +27,7 @@ import (
 
 	"github.com/kukumi1/fluxlite/internal/agentaudit"
 	"github.com/kukumi1/fluxlite/internal/agentmetrics"
+	"github.com/kukumi1/fluxlite/internal/agentprobe"
 	"github.com/kukumi1/fluxlite/internal/agentproto"
 )
 
@@ -71,7 +72,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	a := &agent{cfg: cfg, collector: agentmetrics.New(), auditor: agentaudit.New()}
+	a := &agent{cfg: cfg, collector: agentmetrics.New(), auditor: agentaudit.New(), probe: agentprobe.TCP}
 	backoff := minBackoff
 	for {
 		started := time.Now()
@@ -130,6 +131,7 @@ type agent struct {
 	cfg       config
 	collector *agentmetrics.Collector
 	auditor   *agentaudit.Reader
+	probe     func(context.Context, agentproto.ProbeRequest) agentproto.ProbeResult
 }
 
 func (a *agent) authHeader() http.Header {
@@ -226,7 +228,15 @@ func (a *agent) keepalive(ctx context.Context, cancel context.CancelCauseFunc, c
 	}
 }
 
+// maxRunning bounds the panel's commands in flight. A probe can wait out its
+// timeout; running commands beside the read loop keeps one from holding up
+// the audit, and the bound answers a flood with "busy" instead of goroutines.
+const maxRunning = 4
+
+// readLoop must never block on a command: while it is not reading, the
+// connection cannot see the panel's pongs and would be dropped as dead.
 func (a *agent) readLoop(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn) {
+	running := make(chan struct{}, maxRunning)
 	for {
 		var msg agentproto.Message
 		if err := wsjson.Read(ctx, conn, &msg); err != nil {
@@ -237,29 +247,48 @@ func (a *agent) readLoop(ctx context.Context, cancel context.CancelCauseFunc, co
 			continue
 		}
 		cmd := *msg.Command
-		res := agentproto.Result{ID: cmd.ID}
-		upgraded := false
-		switch {
-		case cmd.Name == agentproto.CommandUpgrade && cmd.Upgrade != nil:
-			if err := a.upgrade(ctx, *cmd.Upgrade); err != nil {
-				res.Error = err.Error()
-			} else {
-				res.OK, upgraded = true, true
-			}
-		case cmd.Name == agentproto.CommandAudit && cmd.Audit != nil:
-			res.OK, res.Audit = true, a.auditor.Run(ctx, *cmd.Audit)
+		select {
+		case running <- struct{}{}:
+			go func() {
+				defer func() { <-running }()
+				a.run(ctx, cancel, conn, cmd)
+			}()
 		default:
-			res.Error = agentproto.ErrUnsupported
-		}
-		if err := send(ctx, conn, agentproto.Message{Type: agentproto.TypeResult, Result: &res}); err != nil {
-			cancel(fmt.Errorf("send result: %w", err))
-			return
-		}
-		if upgraded {
-			cancel(errUpgraded)
-			return
+			a.answer(ctx, cancel, conn, agentproto.Result{ID: cmd.ID, Error: agentproto.ErrBusy})
 		}
 	}
+}
+
+func (a *agent) run(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, cmd agentproto.Command) {
+	res := agentproto.Result{ID: cmd.ID}
+	upgraded := false
+	switch {
+	case cmd.Name == agentproto.CommandUpgrade && cmd.Upgrade != nil:
+		if err := a.upgrade(ctx, *cmd.Upgrade); err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK, upgraded = true, true
+		}
+	case cmd.Name == agentproto.CommandAudit && cmd.Audit != nil:
+		res.OK, res.Audit = true, a.auditor.Run(ctx, *cmd.Audit)
+	case cmd.Name == agentproto.CommandProbe && cmd.Probe != nil:
+		probe := a.probe(ctx, *cmd.Probe)
+		res.OK, res.Probe = true, &probe
+	default:
+		res.Error = agentproto.ErrUnsupported
+	}
+	if a.answer(ctx, cancel, conn, res) && upgraded {
+		cancel(errUpgraded)
+	}
+}
+
+// answer sends a result, ending the session when it cannot be delivered.
+func (a *agent) answer(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, res agentproto.Result) bool {
+	if err := send(ctx, conn, agentproto.Message{Type: agentproto.TypeResult, Result: &res}); err != nil {
+		cancel(fmt.Errorf("send result: %w", err))
+		return false
+	}
+	return true
 }
 
 func send(ctx context.Context, conn *websocket.Conn, msg agentproto.Message) error {

@@ -61,11 +61,23 @@ type Report struct {
 
 // Verifier runs verification against deployed routes.
 type Verifier struct {
-	pool *sshx.Pool
+	pool       *sshx.Pool
+	agentProbe AgentProbe
 }
 
 func New(pool *sshx.Pool) *Verifier {
 	return &Verifier{pool: pool}
+}
+
+// AgentProbe times a TCP connect from a node through the node's agent. It
+// returns an error when the agent could not be asked, never for a connect
+// that failed; the probe then runs over SSH instead.
+type AgentProbe func(ctx context.Context, nodeID int64, host string, port int, timeout time.Duration) (ok bool, latencyMS int, err error)
+
+// UseAgents makes reachability probes go through a node's agent when it has
+// one. It must be called before the verifier is used.
+func (v *Verifier) UseAgents(p AgentProbe) {
+	v.agentProbe = p
 }
 
 // Verify checks a deployed route hop by hop and then proves end-to-end
@@ -124,8 +136,19 @@ func (v *Verifier) MeasureLinks(ctx context.Context, plan *planner.Plan) (map[in
 	return out, nil
 }
 
-// checkReachable opens a TCP connection from a node to an address and times it.
+// checkReachable opens a TCP connection from a node to an address and times
+// it, through the node's agent when it answers, else over SSH.
 func (v *Verifier) checkReachable(ctx context.Context, from *model.Node, host string, port int, name string) Check {
+	if v.agentProbe != nil {
+		ok, ms, err := v.agentProbe(ctx, from.ID, host, port, probeTimeoutSeconds*time.Second)
+		if err == nil {
+			if !ok {
+				return Check{Name: name, Verdict: VerdictFail, Detail: "connection refused or timed out"}
+			}
+			return Check{Name: name, Verdict: VerdictPass, Detail: tcpPassDetail, LatencyMS: &ms}
+		}
+	}
+
 	client, err := v.pool.Get(ctx, from)
 	if err != nil {
 		return Check{Name: name, Verdict: VerdictUnknown, Detail: "cannot reach node: " + err.Error()}
@@ -156,10 +179,12 @@ func (v *Verifier) checkReachable(ctx context.Context, from *model.Node, host st
 	return Check{
 		Name:      name,
 		Verdict:   VerdictPass,
-		Detail:    "TCP connect succeeded (does not by itself prove the payload is relayed)",
+		Detail:    tcpPassDetail,
 		LatencyMS: latency,
 	}
 }
+
+const tcpPassDetail = "TCP connect succeeded (does not by itself prove the payload is relayed)"
 
 // probeTimeoutSeconds bounds a single reachability probe.
 //

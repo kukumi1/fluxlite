@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -68,6 +69,32 @@ func (s *Service) EnableAgents(version string) {
 		attempts: map[int64]*agentUpgrade{},
 	}
 	s.agents.hub = agenthub.New(agentBackend{s}, version, s.log)
+	if s.verifier != nil {
+		s.verifier.UseAgents(s.agentTCPProbe)
+	}
+}
+
+// agentProbeWait bounds a probe through an agent: the agent tries each
+// resolved address for the probe's timeout, and a name rarely has more than
+// a couple.
+const agentProbeWait = 10 * time.Second
+
+// agentTCPProbe times a connect from the node through its agent. An error
+// means the agent could not answer, and the verifier probes over SSH.
+func (s *Service) agentTCPProbe(ctx context.Context, nodeID int64, host string, port int, timeout time.Duration) (bool, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, agentProbeWait)
+	defer cancel()
+	res, err := s.agents.hub.Send(ctx, nodeID, agentproto.Command{
+		Name:  agentproto.CommandProbe,
+		Probe: &agentproto.ProbeRequest{Host: host, Port: port, TimeoutMS: int(timeout / time.Millisecond)},
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	if !res.OK || res.Probe == nil {
+		return false, 0, fmt.Errorf("agent answered: %s", cmp.Or(res.Error, "no probe result"))
+	}
+	return res.Probe.OK, res.Probe.LatencyMS, nil
 }
 
 // ServeAgent handles an agent's connection.

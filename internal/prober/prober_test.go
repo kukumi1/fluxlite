@@ -50,8 +50,8 @@ func TestNormaliseArch(t *testing.T) {
 func TestParseRealmVersion(t *testing.T) {
 	cases := map[string]string{
 		"Realm 2.9.4 [brutal][batched-udp][proxy][balance][transport][multi-thread]": "2.9.4",
-		"realm 2.9.4": "2.9.4",
-		"":            "",
+		"realm 2.9.4":          "2.9.4",
+		"":                     "",
 		"sh: realm: not found": "",
 	}
 	for in, want := range cases {

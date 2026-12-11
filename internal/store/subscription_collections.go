@@ -71,6 +71,7 @@ func (s *Store) CreateSubscriptionCollection(ctx context.Context, v *Subscriptio
 	}
 	return err
 }
+
 // addCollectionMember puts one panel-made node into a collection; a node
 // that is missing, external, or already in a subscription is a conflict.
 func addCollectionMember(ctx context.Context, tx *sql.Tx, subscriptionID, uid int64) (SubscriptionMember, error) {

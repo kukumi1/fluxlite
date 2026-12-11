@@ -50,6 +50,7 @@ func newSubscriptionToken() (string, []byte, error) {
 	h := sha256.Sum256([]byte(t))
 	return t, h[:], nil
 }
+
 // validNodeSelection is 1..100 distinct node IDs, as a collection holds.
 func validNodeSelection(ids []int64) error {
 	if len(ids) < 1 || len(ids) > 100 {

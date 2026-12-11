@@ -517,7 +517,72 @@ type NodeMetrics struct {
 	// like a real machine.
 	Container string `json:"container"`
 
+	// Source tells a reading the panel pulled over SSH from one the node's
+	// agent pushed; only the latter is fresh to within a few seconds.
+	Source MetricsSource `json:"source"`
+
 	CollectedAt time.Time `json:"collected_at"`
+}
+
+// Normalize discards readings that cannot be true, so that a counter reset, a
+// half-read cgroup or a misbehaving agent shows as unknown rather than as a
+// confident wrong number.
+func (m *NodeMetrics) Normalize() {
+	// 采样窗口内计数器回绕或被容器改写都会算出界外的百分比，
+	// 夹回 0-100 好过在界面上画出 -300% 的进度条。
+	if m.CPUPercent != nil {
+		v := min(max(*m.CPUPercent, 0), 100)
+		m.CPUPercent = &v
+	}
+	// 计数器归零会让速率算成负数，那不是「传了负的字节」，是「不知道」。
+	for _, p := range []**int64{&m.NetRxRate, &m.NetTxRate, &m.NetRxBytes, &m.NetTxBytes,
+		&m.MemTotal, &m.MemUsed, &m.SwapTotal, &m.SwapUsed, &m.DiskTotal, &m.DiskUsed, &m.UptimeSec} {
+		if *p != nil && **p < 0 {
+			*p = nil
+		}
+	}
+	for _, p := range []**float64{&m.Load1, &m.Load5, &m.Load15} {
+		if *p != nil && **p < 0 {
+			*p = nil
+		}
+	}
+	if m.Cores != nil && *m.Cores <= 0 {
+		m.Cores = nil
+	}
+	// 用量大于总量说明两个数来自不同的世界（最典型的是容器只读到一半的
+	// cgroup），与其画一条 340% 的进度条，不如两个都不报。
+	if m.MemTotal != nil && m.MemUsed != nil && (*m.MemUsed > *m.MemTotal || *m.MemTotal <= 0) {
+		m.MemTotal, m.MemUsed = nil, nil
+	}
+	if m.DiskTotal != nil && m.DiskUsed != nil && (*m.DiskUsed > *m.DiskTotal || *m.DiskTotal <= 0) {
+		m.DiskTotal, m.DiskUsed = nil, nil
+	}
+	if m.MemSource != MemSourceCgroup {
+		m.MemSource = MemSourceHost
+	}
+}
+
+// MetricsSource is how a metrics snapshot reached the panel.
+type MetricsSource string
+
+const (
+	MetricsSSH   MetricsSource = "ssh"
+	MetricsAgent MetricsSource = "agent"
+)
+
+// NodeAgent is the metrics agent the panel installed on a node. The token it
+// reports with is kept only as a hash.
+type NodeAgent struct {
+	NodeID       int64      `json:"node_id"`
+	InstalledAt  time.Time  `json:"installed_at"`
+	LastReportAt *time.Time `json:"last_report_at"`
+
+	// The fields below describe the live connection and are never stored.
+	Online  bool   `json:"online"`
+	Version string `json:"version"`
+	// UpgradeError is set when the agent was asked to upgrade to the panel's
+	// version and did not come back with it.
+	UpgradeError string `json:"upgrade_error"`
 }
 
 // ConsoleCommand is a saved shell snippet the operator can fire into an open

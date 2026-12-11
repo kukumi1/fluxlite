@@ -40,3 +40,6 @@ Thumbs.db
 
 # Deployment plan — contains real node addresses and topology
 PLAN.md
+
+# Agent builds embedded into the panel; produced by the build, never committed.
+/internal/agentbin/dist/fluxlite-agent-*

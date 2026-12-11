@@ -6,6 +6,7 @@ import {
   DEFAULT_PORT_END,
   DEFAULT_PORT_START,
   type Node,
+  type NodeAgent,
   type NodeInput,
   type NodeMetrics,
   type ProbeResult,
@@ -25,6 +26,7 @@ import {
   Network,
   Pencil,
   Plus,
+  Radio,
   RotateCcw,
   Server,
   TerminalSquare,
@@ -71,6 +73,18 @@ function v6Title(n: Node): string {
   return n.ipv6_entry
     ? "手填的 IPv6 入口：服务商把这个地址转进本机的 IPv4，链路按 IPv4 监听"
     : "探测到的公网 IPv6 地址，可作为链路的 IPv6 入口";
+}
+
+// 和服务端判定 agent 掉线的窗口一致：超过它，SSH 采样就接手了。
+const AGENT_FRESH_MS = 15_000;
+
+function agentTag(m: NodeMetrics | undefined, agent: NodeAgent | undefined) {
+  if (agent?.upgrade_error) {
+    return <span className="tag warn" title={`自动升级失败：${agent.upgrade_error}`}>agent 待重装</span>;
+  }
+  if (m?.source !== "agent" || Date.now() - Date.parse(m.collected_at) > AGENT_FRESH_MS) return null;
+  const version = agent?.version ? `agent ${agent.version}，` : "";
+  return <span className="tag ok" title={`${version}数据每 3 秒推送`}>实时</span>;
 }
 
 function statusTag(n: Node) {
@@ -147,6 +161,7 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   const [reinstalling, setReinstalling] = useState<Node | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<Record<string, NodeMetrics>>({});
+  const [agents, setAgents] = useState<Record<string, NodeAgent>>({});
   const [view, chooseView] = useLayoutView("fluxlite-nodes-view", "list");
   const [confirm, confirmDialog] = useConfirm();
 
@@ -169,6 +184,12 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
         <div className="machine-actions-main">
           {onOpenConsole && <ActionButton iconOnly={iconOnly} label="终端" icon={TerminalSquare} title="在浏览器里打开这台机器的 SSH" onClick={() => onOpenConsole(n.id)} />}
           <ActionButton iconOnly={iconOnly} label={probing ? "探测中…" : "探测"} icon={Activity} className={probing ? "is-busy" : ""} disabled={busy} onClick={() => void runProbe(n)} />
+          {!telegram && n.init_system && agents[n.id]?.upgrade_error && (
+            <ActionButton iconOnly={iconOnly} label="重装 agent" icon={Download} title="自动升级没成功，通过 SSH 重新安装当前版本的 agent" disabled={busy} onClick={() => void installAgent(n)} />
+          )}
+          {!telegram && n.init_system && (agents[n.id]
+            ? <ActionButton iconOnly={iconOnly} label="停实时" icon={Radio} title="卸载这台机器上的 agent，回到每 10 秒 SSH 采样" disabled={busy} onClick={() => void removeAgent(n)} />
+            : <ActionButton iconOnly={iconOnly} label="实时监控" icon={Radio} title="在这台机器上装 agent，每 3 秒推送 CPU、内存和网速" disabled={busy} onClick={() => void installAgent(n)} />)}
           {!telegram && n.arch !== "" && !n.realm_version && (
             <ActionButton iconOnly={iconOnly} label="装内核" icon={Download} title="转发内核会在第一次下发链路时自动安装，这里可以提前装好" disabled={busy} onClick={() => void installRealm(n)} />
           )}
@@ -185,9 +206,10 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   async function load() {
     const version = order.readVersion();
     try {
-      const [list, snapshot] = await Promise.all([api.listNodes(), api.metrics()]);
+      const [list, snapshot, installed] = await Promise.all([api.listNodes(), api.metrics(), api.agents()]);
       if (order.acceptsRead(version)) setNodes(list ?? []);
       setMetrics(snapshot ?? {});
+      setAgents(installed ?? {});
     } catch (err) {
       fail(err);
     }
@@ -197,20 +219,23 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
     void load();
   }, []);
 
-  // 后台每 10 秒采一次资源并据此判定在线，页面同频取机器列表和指标。取失败
-  // 不弹横幅：一次轮询失败会把用户正在做的事盖掉，而屏幕上的旧数字仍然是对的。
+  // 后台每 10 秒采一次资源并据此判定在线，页面同频取机器列表和指标；有机器
+  // 装了 agent 时改成 3 秒，跟上它的推送。取失败不弹横幅：一次轮询失败会把
+  // 用户正在做的事盖掉，而屏幕上的旧数字仍然是对的。
+  const hasAgents = Object.keys(agents).length > 0;
   useEffect(() => {
     const timer = setInterval(() => {
       const version = order.readVersion();
-      Promise.all([api.listNodes(), api.metrics()])
-        .then(([list, snapshot]) => {
+      Promise.all([api.listNodes(), api.metrics(), api.agents()])
+        .then(([list, snapshot, installed]) => {
           if (order.acceptsRead(version)) setNodes(list ?? []);
           setMetrics(snapshot ?? {});
+          setAgents(installed ?? {});
         })
         .catch(() => {});
-    }, 10000);
+    }, hasAgents ? 3000 : 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasAgents]);
 
   async function runProbe(node: Node) {
     setBusyId(node.id);
@@ -219,6 +244,44 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
     try {
       const result = await api.probeNode(node.id);
       setProbe({ node: node.name, result });
+      await load();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function installAgent(node: Node) {
+    setBusyId(node.id);
+    setError("");
+    setNotice("");
+    try {
+      const { connected, panel_url, insecure } = await api.installAgent(node.id);
+      const plainHTTP = insecure ? "。注意：面板是用 http 打开的，agent 的令牌会明文传输，建议用 https 打开面板后重装" : "";
+      if (connected) setNotice(`${node.name} 已开启实时监控，数据每 3 秒更新${plainHTTP}`);
+      else setError(`${node.name} 的 agent 已装好，但 10 秒内没有连上面板。请确认这台机器能访问 ${panel_url}${plainHTTP}`);
+      await load();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function removeAgent(node: Node) {
+    const ok = await confirm({
+      title: `停止 ${node.name} 的实时监控？`,
+      body: "会卸载这台机器上的 agent，之后回到面板每 10 秒通过 SSH 采样。",
+      confirmLabel: "停止并卸载",
+    });
+    if (!ok) return;
+    setBusyId(node.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.removeAgent(node.id);
+      setNotice(`${node.name} 的 agent 已卸载`);
       await load();
     } catch (err) {
       fail(err);
@@ -364,7 +427,7 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
                         <div><div className="machine-list-name"><strong>{n.name}</strong><button type="button" className="machine-detail-toggle" aria-expanded={!!expandedDetails[n.id]} aria-controls={`${detailsPrefix}-${n.id}`} aria-label={`${expandedDetails[n.id] ? "收起" : "展开"} ${n.name} 连接详情`} title="连接详情" onClick={() => setExpandedDetails((current) => ({ ...current, [n.id]: !current[n.id] }))}><ChevronDown size={15} /></button></div><div className="machine-list-system">{systemCell(n)}</div>{m?.container && <span className="tag" title={caveat ?? "运行在容器里"}>{m.container}</span>}</div>
                       </div>
                     </div>
-                    <div className="machine-list-status">{statusTag(n)}</div>
+                    <div className="machine-list-status">{statusTag(n)}{agentTag(m, agents[n.id])}</div>
                     <div className="machine-list-resource machine-list-cpu"><MetricBar label="CPU" percent={m?.cpu_percent ?? null} detail={m?.cores ? `${m.cores} 核` : undefined} caveat={caveat} /></div>
                     <div className="machine-list-resource machine-list-memory"><MetricBar label="内存" percent={percentOf(m?.mem_used ?? null, m?.mem_total ?? null)} detail={ratioText(m?.mem_used ?? null, m?.mem_total ?? null)} caveat={caveat} /></div>
                     <div className="machine-list-resource machine-list-disk"><MetricBar label="磁盘" percent={percentOf(m?.disk_used ?? null, m?.disk_total ?? null)} detail={ratioText(m?.disk_used ?? null, m?.disk_total ?? null)} /></div>
@@ -400,6 +463,7 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
                   </div>
                   <div className="machine-card-status">
                     {statusTag(n)}
+                    {agentTag(m, agents[n.id])}
                     {m?.container && <span className="tag" title={caveat ?? "运行在容器里"}>{m.container}</span>}
                   </div>
                 </div>

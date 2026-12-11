@@ -62,6 +62,12 @@ jobs:
       - name: Cross compile
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          # Agents first: the panel embeds them and keeps nodes at its version.
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
+              -ldflags="-s -w -X main.version=$VERSION" \
+              -o "internal/agentbin/dist/fluxlite-agent-linux-$arch" ./cmd/fluxlite-agent
+          done
           for arch in amd64 arm64; do
             GOOS=linux GOARCH=$arch go build -trimpath \
               -ldflags="-s -w -X main.version=$VERSION" \

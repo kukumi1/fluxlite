@@ -158,14 +158,17 @@ func Metrics(ctx context.Context, client *ssh.Client) (*model.NodeMetrics, error
 	if err != nil {
 		return nil, fmt.Errorf("collect metrics: %w", err)
 	}
-	return parseMetrics(res.Stdout), nil
+	m := ParseMetrics(res.Stdout)
+	m.Source = model.MetricsSSH
+	return m, nil
 }
 
-// parseMetrics turns the script's output into a snapshot. A malformed or
+// ParseMetrics turns the script's output, read over SSH or pushed by an
+// agent, into a snapshot. A malformed or
 // missing line leaves its field nil; it never fails the whole collection,
 // because one unreadable counter is not a reason to discard the nine that
 // were read fine.
-func parseMetrics(out string) *model.NodeMetrics {
+func ParseMetrics(out string) *model.NodeMetrics {
 	m := &model.NodeMetrics{
 		MemSource:   model.MemSourceHost,
 		CollectedAt: time.Now().UTC(),
@@ -210,29 +213,20 @@ func parseMetrics(out string) *model.NodeMetrics {
 			m.Container = value
 		case "cpu":
 			if f, err := strconv.ParseFloat(value, 64); err == nil {
-				// 采样窗口内计数器回绕或被容器改写都会算出界外的百分比，
-				// 夹回 0-100 好过在界面上画出 -300% 的进度条。
-				m.CPUPercent = clampPercent(f)
+				m.CPUPercent = &f
 			}
 		case "netrx":
 			m.NetRxBytes = parseInt64Ptr(value)
 		case "nettx":
 			m.NetTxBytes = parseInt64Ptr(value)
 		case "netrxrate":
-			m.NetRxRate = nonNegative(parseInt64Ptr(value))
+			m.NetRxRate = parseInt64Ptr(value)
 		case "nettxrate":
-			m.NetTxRate = nonNegative(parseInt64Ptr(value))
+			m.NetTxRate = parseInt64Ptr(value)
 		}
 	}
 
-	// 用量大于总量说明两个数来自不同的世界（最典型的是容器只读到一半的
-	// cgroup），与其画一条 340% 的进度条，不如两个都不报。
-	if m.MemTotal != nil && m.MemUsed != nil && (*m.MemUsed > *m.MemTotal || *m.MemTotal <= 0) {
-		m.MemTotal, m.MemUsed = nil, nil
-	}
-	if m.DiskTotal != nil && m.DiskUsed != nil && (*m.DiskUsed > *m.DiskTotal || *m.DiskTotal <= 0) {
-		m.DiskTotal, m.DiskUsed = nil, nil
-	}
+	m.Normalize()
 	return m
 }
 
@@ -268,23 +262,4 @@ func parseFloatPtr(s string) *float64 {
 		return nil
 	}
 	return &v
-}
-
-func clampPercent(f float64) *float64 {
-	if f < 0 {
-		f = 0
-	}
-	if f > 100 {
-		f = 100
-	}
-	return &f
-}
-
-// nonNegative drops a rate computed across a counter reset, which would
-// otherwise show as a large negative transfer.
-func nonNegative(v *int64) *int64 {
-	if v == nil || *v < 0 {
-		return nil
-	}
-	return v
 }

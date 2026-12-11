@@ -143,7 +143,22 @@ export interface NodeMetrics {
   mem_source: "host" | "cgroup";
   /** 非空表示检测到容器化，值是检测到的类型。 */
   container: string;
+  /** agent 是机器上的 agent 主动推上来的（几秒一次），ssh 是面板定时登录采的。 */
+  source: "ssh" | "agent";
   collected_at: string;
+}
+
+/** 面板装在机器上的 agent。 */
+export interface NodeAgent {
+  node_id: number;
+  installed_at: string;
+  last_report_at: string | null;
+  /** 此刻和面板之间有没有连接。 */
+  online: boolean;
+  /** 在线时 agent 报上来的版本。 */
+  version: string;
+  /** 自动升级到面板版本失败的原因，空表示没失败。 */
+  upgrade_error: string;
 }
 
 /** 保存在服务端的快捷命令，换浏览器仍在，也会进面板备份。 */
@@ -512,6 +527,9 @@ export const api = {
   deleteNode: (id: number) => request<{ ok: boolean }>(`/nodes/${id}`, { method: "DELETE" }),
   probeNode: (id: number) => post<ProbeResult>(`/nodes/${id}/probe`),
   installRealm: (id: number) => post<{ realm_version: string }>(`/nodes/${id}/realm`),
+  installAgent: (id: number) => post<{ connected: boolean; panel_url: string; insecure: boolean }>(`/nodes/${id}/agent`),
+  removeAgent: (id: number) => request<void>(`/nodes/${id}/agent`, { method: "DELETE" }),
+  agents: () => request<Record<string, NodeAgent> | null>("/agents"),
 
   reorderRoutes: (ids: number[]) => request<{ ok: boolean }>("/routes/order", { method: "PUT", body: JSON.stringify({ ids }) }),
   listRoutes: () => request<Route[] | null>("/routes"),

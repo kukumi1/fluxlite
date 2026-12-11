@@ -4,7 +4,7 @@
 
 **轻量级多跳端口转发与 sing-box 节点管理面板**
 
-Go 单二进制内嵌前端，专注纯 SSH 无 Agent 的 Realm 多跳中转、sing-box 用户节点管理、客户端订阅与实时流量审计。
+Go 单二进制内嵌前端，专注 SSH 纳管（可选轻量 Agent 实时监控）的 Realm 多跳中转、sing-box 用户节点管理、客户端订阅与实时流量审计。
 
 [![Release](https://img.shields.io/github/v/release/kukumi1/fluxlite?style=flat-square&color=111827)](https://github.com/kukumi1/fluxlite/releases)
 [![License](https://img.shields.io/github/license/kukumi1/fluxlite?style=flat-square&color=2563eb)](LICENSE)
@@ -22,7 +22,7 @@ Go 单二进制内嵌前端，专注纯 SSH 无 Agent 的 Realm 多跳中转、s
 
 - **Realm 多跳端口转发**：支持 TCP / TCP+UDP 任意跳数转发、IPv6 单栈入口与 NAT 端口避让；结合面板库、`ss` 监听与 `iptables` DNAT 占用的端口池自动分配端口，从末跳往前幂等下发，支持逐跳连通性检测、末跳抓包验证与配置漂移自愈。
 - **sing-box 独立用户节点与接管**：支持 **SS2022、AnyTLS、VLESS Reality、VLESS TLS、Hysteria2、TUIC、Trojan、VMess**；每个用户节点以独立系统用户 `fluxlite-sb-<id>` 与独立 systemd / OpenRC 服务隔离运行，支持周期流量额度、独立到期时间、上下行 `tc` 限速与二维码导出；支持扫描并无损接管 `/etc/sing-box/conf.d/*.json` 已有配置。
-- **纯 SSH 零入侵运维**：支持直连与 ProxyJump 跳板纳管，受控机无需安装任何常驻监控 Agent；一键注册命令自动完成 SSH 公钥授权、Realm 转发内核与辅助工具配置，面板后台每 10 秒通过 SSH 连接池采集机器在线状态、CPU、内存、磁盘与网速，并提供浏览器 Web 终端。
+- **SSH 纳管，Agent 可选**：支持直连与 ProxyJump 跳板纳管，一键注册命令自动完成 SSH 公钥授权、Realm 转发内核与辅助工具配置，面板后台每 10 秒通过 SSH 连接池采集机器在线状态、CPU、内存、磁盘与网速，并提供浏览器 Web 终端。需要秒级数据的机器可在机器页一键装上 fluxlite agent：它主动与面板保持长连接，每 3 秒推送资源读数，跟随面板版本自动升级；agent 只负责监控，不参与转发，停掉或卸载都不影响 Realm 与 sing-box。
 - **实时流量审计与客户端订阅**：每 3 秒读取各在线机器全部 sing-box（含自建与接管）的 info 级连接日志，按时间倒序列出节点访问目标，支持筛选、搜索与暂停排查（不记录客户端来源 IP，不落库）；支持生成五种客户端订阅格式（带用量信息头，支持原地增删订阅包含的节点）。
 - **Telegram 管理与通知告警**：提供中文 Bot 菜单与 Telegram 内嵌管理面板（共用业务逻辑与 SQLite 数据库，屏蔽终端与账户安全设置）；支持机器离线、链路失效、流量配额、sing-box 节点到期与每日汇总推送。
 - **单二进制部署与安全设计**：Go 单二进制内嵌 React 前端静态资源，SQLite 持久化存储，节点凭据与配置经 `AES-256-GCM` 加密；支持 TOTP 两步验证、安全问题 + 一次性恢复码找回密码，界面支持深浅双色、立体/毛玻璃强度调节与移动端适配。
@@ -36,7 +36,7 @@ Go 单二进制内嵌前端，专注纯 SSH 无 Agent 的 Realm 多跳中转、s
 | **转发引擎** | Realm（TCP / TCP+UDP · 任意跳数 · IPv6 入口 · NAT 避让 · 抓包验证 · 漂移自愈） |
 | **节点协议** | SS2022 (`AES-128` / `AES-256` / `ChaCha20`) · AnyTLS · VLESS (`Reality` / `TLS`) · Hysteria2 · TUIC · Trojan · VMess |
 | **订阅格式** | Clash / Mihomo · Base64 (v2rayN) · Shadowrocket · Loon · Quantumult X |
-| **运维与采集** | 纯 SSH / ProxyJump 零 Agent 纳管 · 10s 资源采样 · 3s 连接审计 · Web 终端 |
+| **运维与采集** | SSH / ProxyJump 纳管 · 10s 资源采样（可选 agent 3s 实时推送）· 3s 连接审计 · Web 终端 |
 | **系统与存储** | Debian / Ubuntu (`systemd`) · Alpine (`OpenRC`) · `amd64` / `arm64` · SQLite |
 
 ---
@@ -117,7 +117,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 
 ## 🛡️ 设计边界
 
-- **运维零入侵**：纯 SSH 机器不安装任何常驻监控 Agent，即使面板离线也不影响已下发的 Realm 与 sing-box 服务正常运行。
+- **转发不依赖面板与 agent**：管理全部经 SSH 完成，agent 只是可选的监控组件；面板离线、agent 停止或卸载，都不影响已下发的 Realm 与 sing-box 服务正常运行。
 - **外部配置只读优先**：不覆盖外部 `/etc/sing-box/conf.d/*.json` 配置，仅在显式「接管」后迁移为面板独立服务；流量审计对外部 sing-box 仅将低于 `info` 的日志级别调至 `info`。
 - **隐私与订阅边界**：流量审计只保存近 1000 条内存记录，不记录客户端来源 IP、不追踪链路来源、不落库；订阅仅打包面板托管节点，不接入外部订阅源。
 

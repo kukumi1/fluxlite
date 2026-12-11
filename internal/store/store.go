@@ -674,6 +674,17 @@ func init() {
 		DROP TABLE IF EXISTS return_routes;
 		DROP TABLE IF EXISTS latency_samples;
 		DELETE FROM settings WHERE key IN ('latency.targets', 'return.settings');`)
+
+	// A node may run an agent that pushes its metrics every few seconds instead
+	// of waiting for the next SSH sample. Its token is stored only as a hash.
+	migrations = append(migrations,
+		`CREATE TABLE IF NOT EXISTS node_agents (
+			node_id        INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+			token_hash     TEXT NOT NULL UNIQUE,
+			installed_at   DATETIME NOT NULL,
+			last_report_at DATETIME
+		)`,
+		`ALTER TABLE node_metrics ADD COLUMN source TEXT NOT NULL DEFAULT 'ssh'`)
 }
 
 // retiredMigration holds the place of a migration whose feature was withdrawn

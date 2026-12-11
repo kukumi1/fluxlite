@@ -4,7 +4,7 @@ layout: home
 hero:
   name: fluxlite
   text: 多跳端口转发 + sing-box 节点面板
-  tagline: Go 单二进制内嵌前端，专注纯 SSH 零入侵的 Realm 多跳中转、sing-box 独立用户节点、客户端订阅与实时流量审计
+  tagline: Go 单二进制内嵌前端，专注 SSH 纳管的 Realm 多跳中转、sing-box 独立用户节点、客户端订阅与实时流量审计
   actions:
     - theme: brand
       text: 运维手册
@@ -27,7 +27,7 @@ features:
     details: 支持 SS2022、AnyTLS、VLESS Reality/TLS、Hysteria2、TUIC、Trojan、VMess；独立系统用户隔离与 tc 限速，并支持扫描接管已有 conf.d 配置。
     link: /SINGBOX
   - title: 纯 SSH 零入侵运维
-    details: 纯 SSH / ProxyJump 完成全部下发与 10 秒资源采样，受控机无需安装常驻监控 Agent；内置一键注册与浏览器 Web 终端。
+    details: SSH / ProxyJump 完成全部下发与 10 秒资源采样，需要秒级数据的机器可一键装上只做监控的 agent；内置一键注册与浏览器 Web 终端。
     link: /OPERATIONS#端口池
   - title: 实时流量审计
     details: 每 3 秒采集各在线机器 sing-box 连接日志汇总访问目标，支持按机器筛选、关键词搜索与暂停排查，不记录客户端来源 IP、不落库。

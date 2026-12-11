@@ -110,6 +110,8 @@ func (s *Server) panelHandler() http.Handler {
 		r.With(s.rateLimit).Get("/enroll/key", s.handleEnrollKey)
 		r.With(s.rateLimit).Get("/enroll/realm", s.handleEnrollRealm)
 		r.With(s.rateLimit).Post("/enroll/report", s.handleEnrollReport)
+		r.Get("/agent/ws", s.handleAgentSocket)
+		r.Get("/agent/binary", s.handleAgentBinary)
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
@@ -136,6 +138,9 @@ func (s *Server) panelHandler() http.Handler {
 			r.Delete("/nodes/{id}", s.handleDeleteNode)
 			r.Post("/nodes/{id}/probe", s.handleProbeNode)
 			r.Post("/nodes/{id}/realm", s.handleInstallRealm)
+			r.Post("/nodes/{id}/agent", s.handleInstallAgent)
+			r.Delete("/nodes/{id}/agent", s.handleRemoveAgent)
+			r.Get("/agents", s.handleListAgents)
 			r.Get("/nodes/{id}/singbox/scan", s.handleScanSingBox)
 			r.Post("/nodes/{id}/reenroll", s.handleReenrollTicket)
 

@@ -41,6 +41,8 @@ type Service struct {
 	realm    applier.RealmSource
 	log      *slog.Logger
 	audit    *connAudit
+	// agents is nil until EnableAgents; without it agents cannot connect.
+	agents *agentState
 
 	// Adoption briefly stops a node's shared service. This low-frequency
 	// operation is serialized across the panel rather than keeping unbounded
@@ -306,7 +308,20 @@ func (s *Service) DeleteNode(ctx context.Context, id int64) error {
 			return fmt.Errorf("remove sing-box user %s before deleting node: %w", user.Name, err)
 		}
 	}
-	return s.store.DeleteNode(ctx, id)
+	// Left behind, the agent would keep reporting to a panel that no longer
+	// knows its token.
+	if _, err := s.store.NodeAgent(ctx, id); err == nil {
+		if err := s.removeAgentFromNode(ctx, node); err != nil {
+			return fmt.Errorf("remove agent before deleting node: %w", err)
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err := s.store.DeleteNode(ctx, id); err != nil {
+		return err
+	}
+	s.dropAgent(id)
+	return nil
 }
 
 // InstallRealm puts the forwarding kernel on a node ahead of any route, and
@@ -399,6 +414,13 @@ func (s *Service) collectMetrics(ctx context.Context, node *model.Node, client *
 }
 
 func (s *Service) storeMetrics(ctx context.Context, node *model.Node, metrics *model.NodeMetrics) error {
+	live, err := s.agentReporting(ctx, node.ID)
+	if err != nil {
+		return err
+	}
+	if live {
+		return nil
+	}
 	metrics.NodeID = node.ID
 	if err := s.store.UpsertNodeMetrics(ctx, metrics); err != nil {
 		return fmt.Errorf("store metrics for %s: %w", node.Name, err)

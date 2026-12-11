@@ -65,6 +65,11 @@ if [ -d /run/systemd/system ]; then
         rm -f /etc/systemd/system/fluxlite-relay@.service
         ok "已删除 systemd 模板单元"
     fi
+    if [ -f /etc/systemd/system/fluxlite-agent.service ]; then
+        systemctl disable --now fluxlite-agent.service 2>/dev/null || true
+        rm -f /etc/systemd/system/fluxlite-agent.service
+        ok "已停止并删除 fluxlite agent"
+    fi
     systemctl daemon-reload 2>/dev/null || true
 else
     for script in /etc/init.d/fluxlite-*; do
@@ -82,7 +87,7 @@ fi
 # ---------- 移除配置与日志 ----------
 step 2/6 "删除配置与日志"
 
-for path in /etc/fluxlite /var/log/fluxlite; do
+for path in /etc/fluxlite /var/log/fluxlite /usr/local/bin/fluxlite-agent; do
     if [ -e "$path" ]; then
         rm -rf "$path"
         ok "已删除 $path"

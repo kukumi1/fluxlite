@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kukumi1/fluxlite/internal/agentproto"
 	"github.com/kukumi1/fluxlite/internal/audit"
 	"github.com/kukumi1/fluxlite/internal/model"
 	"github.com/kukumi1/fluxlite/internal/singbox"
@@ -197,7 +198,8 @@ func (s *Service) CollectConnAudit(ctx context.Context) error {
 	return nil
 }
 
-// readMachines runs each machine's command on the audit's own connection.
+// readMachines reads each machine through its agent, or else runs its
+// command on the audit's own SSH connection.
 //
 // Not the shared pool: a command that outlives its deadline closes the whole
 // connection it ran on, and this runs every few seconds. On the pool, one slow
@@ -207,10 +209,12 @@ func (s *Service) readMachines(ctx context.Context, machines []*model.Node) map[
 	a := s.audit
 	a.mu.Lock()
 	cmds := make(map[int64]string, len(machines))
+	reqs := make(map[int64]agentproto.AuditRequest, len(machines))
 	keep := make(map[int64]bool, len(machines))
 	for _, n := range machines {
 		keep[n.ID] = true
 		cmds[n.ID] = auditCommand(a.machine(n.ID))
+		reqs[n.ID] = auditRequest(a.machine(n.ID))
 	}
 	for id, m := range a.machines {
 		if !keep[id] {
@@ -234,13 +238,13 @@ func (s *Service) readMachines(ctx context.Context, machines []*model.Node) map[
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			out, err := s.runAudit(ctx, n, cmds[n.ID])
+			out, err := s.readMachine(ctx, n, cmds[n.ID], reqs[n.ID])
 			if err != nil {
 				s.log.Debug("traffic audit read failed", "node", n.Name, "error", err)
 				return
 			}
 			outMu.Lock()
-			outputs[n.ID] = parseAuditOutput(out)
+			outputs[n.ID] = out
 			outMu.Unlock()
 		}()
 	}

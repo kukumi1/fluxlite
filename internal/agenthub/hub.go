@@ -32,8 +32,10 @@ var ErrOffline = errors.New("agent not connected")
 // helloTimeout bounds how long a fresh connection may stay silent.
 const helloTimeout = 10 * time.Second
 
-// readLimit caps one message from an agent. A metrics frame is under 1 KB.
-const readLimit = 64 << 10
+// readLimit caps one message from an agent. A metrics frame is under 1 KB;
+// an audit result carries the sing-box configs and the log text read in one
+// round, each capped by the request.
+const readLimit = 16 << 20
 
 // Backend is what the hub needs from the rest of the panel.
 type Backend interface {

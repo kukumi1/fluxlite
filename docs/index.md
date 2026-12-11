@@ -27,7 +27,7 @@ features:
     details: 支持 SS2022、AnyTLS、VLESS Reality/TLS、Hysteria2、TUIC、Trojan、VMess；独立系统用户隔离与 tc 限速，并支持扫描接管已有 conf.d 配置。
     link: /SINGBOX
   - title: 纯 SSH 零入侵运维
-    details: SSH / ProxyJump 完成全部下发与 10 秒资源采样，需要秒级数据的机器可一键装上只做监控的 agent；内置一键注册与浏览器 Web 终端。
+    details: SSH / ProxyJump 完成全部下发与 10 秒资源采样，需要秒级数据的机器可一键装上只读的 agent（秒级监控、审计读取不再占用 SSH）；内置一键注册与浏览器 Web 终端。
     link: /OPERATIONS#端口池
   - title: 实时流量审计
     details: 每 3 秒采集各在线机器 sing-box 连接日志汇总访问目标，支持按机器筛选、关键词搜索与暂停排查，不记录客户端来源 IP、不落库。

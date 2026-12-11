@@ -152,6 +152,9 @@ func TestNewConnectionReplacesOld(t *testing.T) {
 	first := connect(t, url)
 	eventually(t, "first session", func() bool { _, ok := h.Session(7); return ok })
 	before, _ := h.Session(7)
+	// Windows' clock is coarse enough for both connections to share a
+	// timestamp, and then the replacement is indistinguishable by time.
+	eventually(t, "clock to move on", func() bool { return time.Now().After(before.ConnectedAt) })
 
 	connect(t, url)
 	eventually(t, "replacement", func() bool { s, ok := h.Session(7); return ok && s.ConnectedAt.After(before.ConnectedAt) })

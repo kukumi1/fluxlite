@@ -1,8 +1,9 @@
 // Command fluxlite-agent runs on a node and keeps a connection open to the
 // panel that installed it, pushing the node's resource usage every few
-// seconds. It forwards no traffic and runs no commands beyond upgrading
-// itself: forwarding stays with realm and sing-box, which keep running
-// whatever happens to the agent.
+// seconds and answering the traffic audit's reads of the sing-box logs. It
+// forwards no traffic and runs no commands of the panel's choosing:
+// forwarding stays with realm and sing-box, which keep running whatever
+// happens to the agent.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/kukumi1/fluxlite/internal/agentaudit"
 	"github.com/kukumi1/fluxlite/internal/agentmetrics"
 	"github.com/kukumi1/fluxlite/internal/agentproto"
 )
@@ -69,7 +71,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	a := &agent{cfg: cfg, collector: agentmetrics.New()}
+	a := &agent{cfg: cfg, collector: agentmetrics.New(), auditor: agentaudit.New()}
 	backoff := minBackoff
 	for {
 		started := time.Now()
@@ -127,6 +129,7 @@ func jitter(d time.Duration) time.Duration {
 type agent struct {
 	cfg       config
 	collector *agentmetrics.Collector
+	auditor   *agentaudit.Reader
 }
 
 func (a *agent) authHeader() http.Header {
@@ -243,6 +246,8 @@ func (a *agent) readLoop(ctx context.Context, cancel context.CancelCauseFunc, co
 			} else {
 				res.OK, upgraded = true, true
 			}
+		case cmd.Name == agentproto.CommandAudit && cmd.Audit != nil:
+			res.OK, res.Audit = true, a.auditor.Run(ctx, *cmd.Audit)
 		default:
 			res.Error = agentproto.ErrUnsupported
 		}

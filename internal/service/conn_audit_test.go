@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kukumi1/fluxlite/internal/agentaudit"
 	"github.com/kukumi1/fluxlite/internal/audit"
 	"github.com/kukumi1/fluxlite/internal/model"
 )
@@ -222,15 +224,34 @@ func TestResolveLogFollowsWhereSingBoxWrites(t *testing.T) {
 	}
 }
 
-// 在真 shell 里跑生成的命令，验证续读位置、半行、换 inode 和截断。只拼字符串的
-// 测试抓不到 shell 语法或 stat/tail 参数写错。
-func TestAuditFileReadThroughShell(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("没有 sh")
-	}
-	dir := t.TempDir()
-	path := filepath.ToSlash(filepath.Join(dir, "access.log"))
+// 同一套续读场景分别走两条路：SSH 时在真 shell 里跑生成的命令（只拼字符串的测试
+// 抓不到 shell 语法或 stat/tail 参数写错），有 agent 时走 agent 的读取代码。两条路
+// 推进的是同一组游标，机器随时可能在两者之间切换，所以结果必须一样。
+func TestAuditFileReadThroughShellAndAgent(t *testing.T) {
+	t.Run("shell", func(t *testing.T) {
+		sh, err := exec.LookPath("sh")
+		if err != nil {
+			t.Skip("没有 sh")
+		}
+		testAuditFileRead(t, func(t *testing.T, _ string, m *machineAudit) *auditOutput {
+			out, err := exec.Command(sh, "-c", auditCommand(m)).Output()
+			if err != nil {
+				t.Fatalf("命令执行失败: %v", err)
+			}
+			return parseAuditOutput(string(out))
+		})
+	})
+	t.Run("agent", func(t *testing.T) {
+		testAuditFileRead(t, func(t *testing.T, dir string, m *machineAudit) *auditOutput {
+			r := &agentaudit.Reader{ProcDir: t.TempDir(), TruncatableDir: dir + "/"}
+			return outputFromReport(r.Run(context.Background(), auditRequest(m)))
+		})
+	})
+}
+
+func testAuditFileRead(t *testing.T, read func(t *testing.T, dir string, m *machineAudit) *auditOutput) {
+	dir := filepath.ToSlash(t.TempDir())
+	path := dir + "/access.log"
 	write := func(content string, appendMode bool) {
 		flag := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 		if appendMode {
@@ -249,11 +270,7 @@ func TestAuditFileReadThroughShell(t *testing.T) {
 	src := &logSource{id: "f:" + path, path: path, truncatable: true, corr: audit.NewCorrelator()}
 	m := &machineAudit{sources: map[string]*logSource{src.id: src}}
 	round := func() []audit.Conn {
-		out, err := exec.Command(sh, "-c", auditCommand(m)).Output()
-		if err != nil {
-			t.Fatalf("命令执行失败: %v", err)
-		}
-		return readFile(src, parseAuditOutput(string(out)).files[src.id])
+		return readFile(src, read(t, dir, m).files[src.id])
 	}
 
 	write(vlessLine(1, "from", "9.9.9.9:1")+vlessLine(1, "to", "old.example:443"), false)

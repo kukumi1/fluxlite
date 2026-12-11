@@ -43,6 +43,7 @@ const (
 // Commands the panel can send.
 const (
 	CommandUpgrade = "upgrade"
+	CommandAudit   = "audit"
 )
 
 // ErrUnsupported is the result error for a command the agent does not know.
@@ -77,9 +78,10 @@ type Welcome struct {
 // Command asks the agent to do something and answer with a Result carrying
 // the same ID.
 type Command struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Upgrade *Upgrade `json:"upgrade,omitempty"`
+	ID      string        `json:"id"`
+	Name    string        `json:"name"`
+	Upgrade *Upgrade      `json:"upgrade,omitempty"`
+	Audit   *AuditRequest `json:"audit,omitempty"`
 }
 
 // Upgrade tells the agent to replace itself with the panel's build. The agent
@@ -92,7 +94,99 @@ type Upgrade struct {
 
 // Result answers a Command.
 type Result struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID    string       `json:"id"`
+	OK    bool         `json:"ok"`
+	Error string       `json:"error,omitempty"`
+	Audit *AuditReport `json:"audit,omitempty"`
+}
+
+// AuditRequest is one round of the traffic audit on a node: find the sing-box
+// processes, and read the logs found last round from where the panel's
+// cursors stopped. The panel keeps every cursor; the agent keeps no state, so
+// a restarted agent or a panel that falls back to SSH loses nothing.
+type AuditRequest struct {
+	// ConfigLimit caps each config file returned, ReadLimit each log read.
+	ConfigLimit int                `json:"config_limit"`
+	ReadLimit   int                `json:"read_limit"`
+	Files       []AuditFileRead    `json:"files,omitempty"`
+	Journals    []AuditJournalRead `json:"journals,omitempty"`
+}
+
+// AuditFileRead reads a log file. Without a cursor it only reports where the
+// file ends, so history is never replayed.
+type AuditFileRead struct {
+	ID     string           `json:"id"`
+	Path   string           `json:"path"`
+	Cursor *AuditFileCursor `json:"cursor,omitempty"`
+	// Truncate empties the file first, but only while it still ends exactly
+	// at the cursor: then everything in it has been read.
+	Truncate bool `json:"truncate,omitempty"`
+}
+
+// AuditFileCursor is where the last read of a file stopped.
+type AuditFileCursor struct {
+	Inode  string `json:"inode"`
+	Offset int64  `json:"offset"`
+}
+
+// AuditJournalRead reads a systemd unit's journal after Cursor, or only
+// fetches the current cursor when Cursor is empty.
+type AuditJournalRead struct {
+	ID     string `json:"id"`
+	Unit   string `json:"unit"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// AuditReport answers an AuditRequest.
+type AuditReport struct {
+	Procs    []AuditProc             `json:"procs"`
+	Files    map[string]AuditFile    `json:"files,omitempty"`
+	Journals map[string]AuditJournal `json:"journals,omitempty"`
+}
+
+// AuditProc is one running sing-box process.
+type AuditProc struct {
+	PID    string   `json:"pid"`
+	Cwd    string   `json:"cwd"`
+	Exe    string   `json:"exe"`
+	Cgroup []string `json:"cgroup"`
+	// Stderr is where fd 2 points; StderrFile is set when that is a regular
+	// file.
+	Stderr     string `json:"stderr"`
+	StderrFile bool   `json:"stderr_file"`
+	// Configs are the files the process loads, in sing-box's load order.
+	Configs []AuditConfig `json:"configs"`
+	// Args are the -c files and -C directories in command-line order.
+	Args []AuditConfigArg `json:"args"`
+	// Missing are -c files that could not be read.
+	Missing []string `json:"missing,omitempty"`
+}
+
+// AuditConfig is one config file a process loads.
+type AuditConfig struct {
+	Path    string `json:"path"`
+	FromDir bool   `json:"from_dir"`
+	Data    string `json:"data"`
+}
+
+// AuditConfigArg is one -c file or -C directory.
+type AuditConfigArg struct {
+	Dir  bool   `json:"dir,omitempty"`
+	Path string `json:"path"`
+}
+
+// AuditFile is what a file read found. Exists is false when the file could
+// not be stat'ed; Data is set only for a read with a cursor.
+type AuditFile struct {
+	Exists bool   `json:"exists"`
+	Inode  string `json:"inode,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	Data   string `json:"data,omitempty"`
+}
+
+// AuditJournal is what a journal read found. RC is journalctl's exit status.
+type AuditJournal struct {
+	Lines  []string `json:"lines,omitempty"`
+	Cursor string   `json:"cursor,omitempty"`
+	RC     int      `json:"rc"`
 }

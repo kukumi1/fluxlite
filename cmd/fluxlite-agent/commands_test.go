@@ -103,9 +103,11 @@ func TestSlowCommandsDoNotBlockTheConnection(t *testing.T) {
 		t.Fatalf("探测卡着时心跳应有回应: %v", err)
 	}
 
+	// 审计的名额在回答送出后才让出，所以 101 可能补上它，也可能已经被拒；但两条里
+	// 至少有一条超出上限。探测都卡着不回答，所以先到的回答只能是 busy。
 	command(101, agentproto.Command{Name: agentproto.CommandProbe, Probe: &agentproto.ProbeRequest{Host: "slow", Port: 1}})
 	command(102, agentproto.Command{Name: agentproto.CommandProbe, Probe: &agentproto.ProbeRequest{Host: "slow", Port: 1}})
-	if res := await("超出上限的命令"); res.ID != "102" || res.Error != agentproto.ErrBusy {
+	if res := await("超出上限的命令"); (res.ID != "101" && res.ID != "102") || res.Error != agentproto.ErrBusy {
 		t.Fatalf("满了应立刻回 busy: %+v", res)
 	}
 }

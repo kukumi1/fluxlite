@@ -198,6 +198,17 @@ type HopCounters struct {
 // bytes) and the comment are anchored, and those are all that is needed.
 var acctLine = regexp.MustCompile(`^\s*\d+\s+(\d+)\s+.*/\* fluxlite:([a-z0-9][a-z0-9-]*):(in|out) \*/`)
 
+// readCountersCommand lists both families' counting chains in one command.
+// Each family runs in a subshell, because the prelude exits when its binary
+// is missing and must not take the other family's read down with it.
+func readCountersCommand() string {
+	var script strings.Builder
+	for _, bin := range []string{acctBin4, acctBin6} {
+		fmt.Fprintf(&script, "(%s\n$IPT -nvxL %s 2>/dev/null || true\n)\necho\n", acctPreludeTolerant(bin), acctChain)
+	}
+	return script.String()
+}
+
 // ReadCounters returns every route's raw counters on a node, keyed by slug.
 //
 // A node without the chain returns an empty map and no error: it has simply
@@ -212,21 +223,13 @@ func (a *Applier) ReadCounters(ctx context.Context, node *model.Node) (map[strin
 	// Both families are read and summed. A hop on [::] splits its bytes across
 	// the two chains by however the client connected, so reporting either one
 	// alone would under-count by an amount that varies with the client.
-	var listings strings.Builder
-	for _, bin := range []string{acctBin4, acctBin6} {
-		res, err := sshx.Run(ctx, client.Client,
-			fmt.Sprintf(`%s
-$IPT -nvxL %s 2>/dev/null || true`,
-				acctPreludeTolerant(bin), acctChain))
-		if err != nil {
-			return nil, fmt.Errorf("read %s byte counters on %s: %w", bin, node.Name, err)
-		}
-		listings.WriteString(res.Stdout)
-		listings.WriteString("\n")
+	res, err := sshx.Run(ctx, client.Client, readCountersCommand())
+	if err != nil {
+		return nil, fmt.Errorf("read byte counters on %s: %w", node.Name, err)
 	}
 
 	out := make(map[string]HopCounters)
-	for _, line := range strings.Split(listings.String(), "\n") {
+	for _, line := range strings.Split(res.Stdout, "\n") {
 		m := acctLine.FindStringSubmatch(line)
 		if m == nil {
 			continue

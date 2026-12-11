@@ -1,3 +1,8 @@
+# The repository stores text with LF, and so does every checkout, whatever the
+# client's core.autocrlf says: gofmt rejects CRLF Go files, and a CRLF shell
+# script copied from a Windows checkout to a node fails there.
+* text=auto eol=lf
+
 # Vite's output is embedded verbatim into the binary by go:embed. Line-ending
 # translation would leave the working tree disagreeing with the repository, so
 # a binary built on Windows would serve different bytes than one built on

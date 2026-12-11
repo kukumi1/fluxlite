@@ -25,8 +25,9 @@ const realmPath = "/usr/local/bin/realm"
 
 // Applier deploys route plans onto nodes.
 type Applier struct {
-	pool  *sshx.Pool
-	realm RealmSource
+	pool   *sshx.Pool
+	realm  RealmSource
+	states serviceStates
 }
 
 func New(pool *sshx.Pool, realm RealmSource) *Applier {
@@ -279,6 +280,7 @@ func (a *Applier) currentConfig(ctx context.Context, client *ssh.Client, path st
 }
 
 func (a *Applier) restart(ctx context.Context, client *ssh.Client, node *model.Node, slug string) error {
+	defer a.states.forget(node.ID)
 	cmds, err := commandsFor(node.InitSystem, slug)
 	if err != nil {
 		return err
@@ -346,6 +348,7 @@ func (a *Applier) isActive(ctx context.Context, client *ssh.Client, node *model.
 
 // Remove stops and deletes a route's deployment from a node.
 func (a *Applier) Remove(ctx context.Context, node *model.Node, slug string) error {
+	defer a.states.forget(node.ID)
 	client, err := a.pool.Get(ctx, node)
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", node.Name, err)
@@ -385,13 +388,20 @@ func (a *Applier) Remove(ctx context.Context, node *model.Node, slug string) err
 	return nil
 }
 
-// Status reports whether a route's relay is running on a node.
+// Status reports whether a route's relay is running on a node. One listing
+// of the node's relays answers every route sampled in the same round.
 func (a *Applier) Status(ctx context.Context, node *model.Node, slug string) (bool, error) {
-	client, err := a.pool.Get(ctx, node)
-	if err != nil {
-		return false, fmt.Errorf("connect to %s: %w", node.Name, err)
+	svc := serviceName(node.InitSystem, slug)
+	if svc == "" {
+		return false, fmt.Errorf("unsupported init system %q", node.InitSystem)
 	}
-	return a.isActive(ctx, client.Client, node, slug)
+	active, err := a.states.lookup(ctx, node.ID, func(ctx context.Context) (map[string]bool, error) {
+		return a.listServices(ctx, node)
+	})
+	if err != nil {
+		return false, err
+	}
+	return active[svc], nil
 }
 
 // InstallRealm puts the pinned realm build on a node without deploying a

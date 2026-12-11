@@ -158,5 +158,10 @@ func run() error {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
+	// Agents' readings reach the database once a minute; keep the last ones
+	// so the pages show them after the restart instead of the SSH sample.
+	if err := svc.FlushAgentReadings(shutdownCtx); err != nil {
+		logger.Warn("flush agent readings", "error", err)
+	}
 	return nil
 }

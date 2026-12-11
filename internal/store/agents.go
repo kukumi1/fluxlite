@@ -64,16 +64,31 @@ func (s *Store) NodeIDForAgentToken(ctx context.Context, tokenHash string) (int6
 	return id, nil
 }
 
-// RecordAgentReport stores a pushed snapshot and notes when it arrived.
-func (s *Store) RecordAgentReport(ctx context.Context, m *model.NodeMetrics) error {
-	if err := s.UpsertNodeMetrics(ctx, m); err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE node_agents SET last_report_at = ? WHERE node_id = ?`, m.CollectedAt, m.NodeID); err != nil {
-		return fmt.Errorf("note agent report: %w", err)
-	}
-	return nil
+// RecordAgentReports stores agents' latest readings in one transaction. A
+// reading whose node no longer has an agent is skipped and its node returned:
+// the agent was removed while the reading waited to be written.
+func (s *Store) RecordAgentReports(ctx context.Context, readings []*model.NodeMetrics) (gone []int64, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		gone = gone[:0]
+		for _, m := range readings {
+			res, err := tx.ExecContext(ctx,
+				`UPDATE node_agents SET last_report_at = ? WHERE node_id = ?`, m.CollectedAt, m.NodeID)
+			if err != nil {
+				return fmt.Errorf("note agent report: %w", err)
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return fmt.Errorf("note agent report: %w", err)
+			} else if n == 0 {
+				gone = append(gone, m.NodeID)
+				continue
+			}
+			if err := upsertNodeMetrics(ctx, tx, m); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return gone, err
 }
 
 // ListNodeAgents returns every installed agent keyed by node id.

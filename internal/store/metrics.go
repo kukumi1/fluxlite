@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/kukumi1/fluxlite/internal/model"
@@ -13,7 +14,16 @@ import (
 // a chart to justify itself; the question this answers is "what is that machine
 // doing right now", which one row answers completely.
 func (s *Store) UpsertNodeMetrics(ctx context.Context, m *model.NodeMetrics) error {
-	_, err := s.db.ExecContext(ctx, `
+	return upsertNodeMetrics(ctx, s.db, m)
+}
+
+// execer is what a statement needs, from the database or a transaction.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func upsertNodeMetrics(ctx context.Context, db execer, m *model.NodeMetrics) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO node_metrics (node_id, cpu_percent, cores, cpu_model,
 			mem_total, mem_used, swap_total, swap_used, disk_total, disk_used,
 			load1, load5, load15, uptime_sec, kernel,

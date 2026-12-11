@@ -414,11 +414,7 @@ func (s *Service) collectMetrics(ctx context.Context, node *model.Node, client *
 }
 
 func (s *Service) storeMetrics(ctx context.Context, node *model.Node, metrics *model.NodeMetrics) error {
-	live, err := s.agentReporting(ctx, node.ID)
-	if err != nil {
-		return err
-	}
-	if live {
+	if s.agentReporting(node.ID) {
 		return nil
 	}
 	metrics.NodeID = node.ID
@@ -443,11 +439,7 @@ func (s *Service) SampleNodeMetrics(ctx context.Context, id int64) error {
 	}
 	// An agent already reports this machine's readings, so all that is left
 	// to prove is that SSH still works, and the cheapest command proves it.
-	live, err := s.agentReporting(ctx, node.ID)
-	if err != nil {
-		return err
-	}
-	if live {
+	if s.agentReporting(node.ID) {
 		if _, err := sshx.Run(ctx, client.Client, "true"); err != nil {
 			s.noteUnreachable(ctx, node)
 			return fmt.Errorf("check %s: %w", node.Name, err)
@@ -467,9 +459,14 @@ func (s *Service) SampleNodeMetrics(ctx context.Context, id int64) error {
 	return s.storeMetrics(ctx, node, metrics)
 }
 
-// NodeMetrics returns the latest snapshot for every node that has one.
+// NodeMetrics returns the latest snapshot for every node that has one: an
+// agent's live reading where it is newer than the stored one.
 func (s *Service) NodeMetrics(ctx context.Context) (map[int64]*model.NodeMetrics, error) {
-	return s.store.ListNodeMetrics(ctx)
+	stored, err := s.store.ListNodeMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.withAgentReadings(stored), nil
 }
 
 // probeUDP tests whether UDP survives the path to the node.

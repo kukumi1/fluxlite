@@ -27,7 +27,11 @@ type Store struct {
 func Open(ctx context.Context, path string) (*Store, error) {
 	// busy_timeout keeps concurrent writers from failing outright; foreign_keys
 	// is off by default in SQLite and must be enabled per connection.
-	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	// synchronous NORMAL is SQLite's recommendation under WAL: a commit no
+	// longer waits for the disk, and a power cut can lose the last commits
+	// but never corrupts the database. With FULL every one of the panel's
+	// small periodic writes was a flush of its own.
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)

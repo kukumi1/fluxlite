@@ -85,7 +85,7 @@ func New(cfg Config) *Watcher {
 // sample interval promises.
 func (w *Watcher) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(7)
+	wg.Add(8)
 
 	go func() {
 		defer wg.Done()
@@ -114,6 +114,10 @@ func (w *Watcher) Run(ctx context.Context) {
 	go func() {
 		defer wg.Done()
 		w.loop(ctx, w.sample, w.checkAlerts, false)
+	}()
+	go func() {
+		defer wg.Done()
+		w.loop(ctx, service.AgentFlushInterval, w.flushAgentReadings, false)
 	}()
 
 	wg.Wait()
@@ -172,6 +176,12 @@ func (w *Watcher) sampleSingBoxStatus(ctx context.Context) {
 				w.log.Debug("sing-box status sample failed", "user", user.Name, "error", err)
 			}
 		})
+}
+
+func (w *Watcher) flushAgentReadings(ctx context.Context) {
+	if err := w.svc.FlushAgentReadings(ctx); err != nil {
+		w.log.Warn("flush agent readings", "error", err)
+	}
 }
 
 // connAuditInterval is how often node and landing logs are read for the

@@ -325,3 +325,23 @@ func TestEnrollTokenRoundTripsTargetNode(t *testing.T) {
 		t.Fatalf("普通注册的券不该带目标节点，实际 %v", *back.TargetNodeID)
 	}
 }
+
+// 每个连接都要带上 WAL 下的 NORMAL 同步级别：驱动不认识的参数会被静默忽略，
+// 那样每次提交仍要等磁盘，面板的小写入又会变回一次次刷盘。
+func TestConnectionsSyncAtNormal(t *testing.T) {
+	st, err := Open(context.Background(), filepath.Join(t.TempDir(), "fluxlite.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var mode, level string
+	if err := st.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(`PRAGMA synchronous`).Scan(&level); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" || level != "1" {
+		t.Fatalf("journal_mode=%s synchronous=%s，应为 wal 和 1（NORMAL）", mode, level)
+	}
+}

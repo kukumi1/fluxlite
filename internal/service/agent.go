@@ -47,9 +47,10 @@ var ErrAgentsDisabled = errors.New("agent support is not enabled on this panel")
 // panel version; a failure is shown and left for the operator to resolve by
 // reinstalling, rather than retried on every reconnect.
 type agentState struct {
-	hub     *agenthub.Hub
-	version string
-	slots   chan struct{}
+	hub      *agenthub.Hub
+	version  string
+	slots    chan struct{}
+	readings *agentReadings
 
 	mu       sync.Mutex
 	attempts map[int64]*agentUpgrade
@@ -67,6 +68,7 @@ func (s *Service) EnableAgents(version string) {
 		version:  version,
 		slots:    make(chan struct{}, agentUpgradeConcurrency),
 		attempts: map[int64]*agentUpgrade{},
+		readings: newAgentReadings(),
 	}
 	s.agents.hub = agenthub.New(agentBackend{s}, version, s.log)
 	if s.verifier != nil {
@@ -142,19 +144,16 @@ func (s *Service) agentNode(ctx context.Context, token string) (int64, error) {
 	return id, err
 }
 
-// agentMetrics stores a pushed reading. The agent's values are checked like
-// any other input, and the panel's clock dates them: a node with a wrong
-// clock must not look fresh forever, or stale at once.
+// agentMetrics keeps a pushed reading as the node's live one; the database
+// gets it on the next flush. The agent's values are checked like any other
+// input, and the panel's clock dates them: a node with a wrong clock must not
+// look fresh forever, or stale at once.
 func (s *Service) agentMetrics(nodeID int64, m *model.NodeMetrics) {
 	m.Normalize()
 	m.NodeID = nodeID
 	m.Source = model.MetricsAgent
 	m.CollectedAt = time.Now().UTC()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.store.RecordAgentReport(ctx, m); err != nil {
-		s.log.Warn("store agent metrics", "node", nodeID, "error", err)
-	}
+	s.agents.readings.put(m)
 }
 
 func (s *Service) agentConnected(nodeID int64, hello agentproto.Hello) {
@@ -346,6 +345,7 @@ func (s *Service) dropAgent(nodeID int64) {
 		return
 	}
 	s.agents.forgetUpgrade(nodeID)
+	s.agents.readings.forget(nodeID)
 	s.agents.hub.Disconnect(nodeID)
 }
 
@@ -374,6 +374,10 @@ func (s *Service) NodeAgents(ctx context.Context) (map[int64]*model.NodeAgent, e
 	s.agents.mu.Lock()
 	defer s.agents.mu.Unlock()
 	for id, a := range agents {
+		if m := s.agents.readings.get(id); m != nil && (a.LastReportAt == nil || m.CollectedAt.After(*a.LastReportAt)) {
+			at := m.CollectedAt
+			a.LastReportAt = &at
+		}
 		if sess, ok := s.agents.hub.Session(id); ok {
 			a.Online, a.Version = true, sess.Hello.Version
 		}
@@ -386,15 +390,12 @@ func (s *Service) NodeAgents(ctx context.Context) (map[int64]*model.NodeAgent, e
 
 // agentReporting reports whether a node's agent has pushed recently enough
 // that an SSH reading would only replace a fresher one with an older one.
-func (s *Service) agentReporting(ctx context.Context, nodeID int64) (bool, error) {
-	agent, err := s.store.NodeAgent(ctx, nodeID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+func (s *Service) agentReporting(nodeID int64) bool {
+	if s.agents == nil {
+		return false
 	}
-	if err != nil {
-		return false, err
-	}
-	return agent.LastReportAt != nil && time.Since(*agent.LastReportAt) < agentFreshness, nil
+	m := s.agents.readings.get(nodeID)
+	return m != nil && time.Since(m.CollectedAt) < agentFreshness
 }
 
 func newAgentToken() (string, error) {

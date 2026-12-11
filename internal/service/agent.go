@@ -154,6 +154,7 @@ func (s *Service) agentMetrics(nodeID int64, m *model.NodeMetrics) {
 	m.Source = model.MetricsAgent
 	m.CollectedAt = time.Now().UTC()
 	s.agents.readings.put(m)
+	s.events.publishMetrics(m)
 }
 
 func (s *Service) agentConnected(nodeID int64, hello agentproto.Hello) {

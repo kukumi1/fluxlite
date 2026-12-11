@@ -162,6 +162,7 @@ func (s *Server) panelHandler() http.Handler {
 			r.Get("/traffic/daily", s.handleDailyTotals)
 			r.Get("/quotas", s.handleQuotas)
 			r.Get("/metrics", s.handleMetrics)
+			r.Get("/events", s.handleEvents)
 			r.Get("/singbox/users", s.handleListSingBoxUsers)
 			r.Post("/singbox/users", s.handleCreateSingBoxUser)
 			r.Put("/singbox/users/{id}", s.handleUpdateSingBoxUser)

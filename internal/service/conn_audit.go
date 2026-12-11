@@ -113,6 +113,9 @@ type connAudit struct {
 	machines   map[int64]*machineAudit
 	names      []string
 	logChecked map[int64]time.Time
+	// recorded counts records put on the list, new or merged, so a round
+	// can tell whether the open pages have anything to refresh.
+	recorded uint64
 }
 
 func newConnAudit() *connAudit {
@@ -181,12 +184,17 @@ func (s *Service) CollectConnAudit(ctx context.Context) error {
 	}
 	now := time.Now()
 	var fixes []logFix
+	before := a.recorded
 	for _, n := range machines {
 		if out := outputs[n.ID]; out != nil {
 			fixes = append(fixes, a.apply(n, out, managed, now)...)
 		}
 	}
+	changed := a.recorded != before
 	a.mu.Unlock()
+	if changed {
+		s.events.publishAudit()
+	}
 
 	for _, f := range fixes {
 		if err := s.raiseLogLevel(ctx, f); err != nil {
@@ -639,6 +647,7 @@ func (a *connAudit) apply(node *model.Node, out *auditOutput, managed map[int64]
 		for _, conn := range conns {
 			if !isUDPOverTCP(conn.To) {
 				a.ring.Add(nodeRecord(node, src, conn))
+				a.recorded++
 			}
 		}
 		src.corr.Prune(now)

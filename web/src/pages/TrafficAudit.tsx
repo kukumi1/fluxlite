@@ -6,10 +6,13 @@ import { EmptyState } from "../components/EmptyState";
 import { Flag } from "../components/Flag";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
+import { useLiveEvents } from "../lib/live-events";
 import { regionOf, TONE_CYCLE } from "../lib/region";
 import "./management-redesign.css";
 
 const REFRESH_MS = 3000;
+// 推送在线时新记录随到随取，轮询只是兜底。
+const LIVE_FALLBACK_MS = 30000;
 
 /** "host:port" → host 与 :port 分开画；IPv6 的方括号留在 host 里。 */
 function splitTarget(target: string): [string, string] {
@@ -57,6 +60,13 @@ export function TrafficAudit() {
   // 上一次刷新时见过的最大 ID，比它新的行闪一下，一眼看出刚进来的是哪些。
   const seenUpTo = useRef(0);
   const [freshAbove, setFreshAbove] = useState(Number.POSITIVE_INFINITY);
+  // 每收到一次「有新记录」就加一，让下面的加载重跑；暂停时不理会，列表停在暂停那一刻。
+  const [pushed, setPushed] = useState(0);
+  const live = useLiveEvents({
+    audit: () => {
+      if (!paused) setPushed((n) => n + 1);
+    },
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -75,12 +85,12 @@ export function TrafficAudit() {
           if (!cancelled) setError(err instanceof ApiError ? err.message : "请求失败");
         });
     load();
-    const timer = paused ? undefined : window.setInterval(load, REFRESH_MS);
+    const timer = paused ? undefined : window.setInterval(load, live ? LIVE_FALLBACK_MS : REFRESH_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [page, machine, query, until, paused]);
+  }, [page, machine, query, until, paused, live, pushed]);
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;

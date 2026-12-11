@@ -38,6 +38,7 @@ import { Flag } from "../components/Flag";
 import { MetricBar } from "../components/MetricBar";
 import { MetricRing } from "../components/MetricRing";
 import { formatBytes, formatRate, formatUptime, percentOf } from "../lib/format";
+import { useLiveEvents } from "../lib/live-events";
 import { memCaveat } from "../lib/metrics";
 import { NumberField } from "../components/NumberField";
 import { Banner, Modal } from "../components/Modal";
@@ -219,10 +220,13 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
     void load();
   }, []);
 
-  // 后台每 10 秒采一次资源并据此判定在线，页面同频取机器列表和指标；有机器
-  // 装了 agent 时改成 3 秒，跟上它的推送。取失败不弹横幅：一次轮询失败会把
-  // 用户正在做的事盖掉，而屏幕上的旧数字仍然是对的。
+  // agent 的读数一到就由推送送来；在线状态、agent 状态等其余内容靠轮询。推送在线
+  // 时轮询放慢到 15 秒，推送不通时退回原来的节奏：后台每 10 秒采一次资源并据此
+  // 判定在线，有 agent 时 3 秒。取失败不弹横幅：一次轮询失败会把用户正在做的事
+  // 盖掉，而屏幕上的旧数字仍然是对的。
+  const live = useLiveEvents({ metrics: (readings) => setMetrics((current) => ({ ...current, ...readings })) });
   const hasAgents = Object.keys(agents).length > 0;
+  const pollEvery = live ? 15000 : hasAgents ? 3000 : 10000;
   useEffect(() => {
     const timer = setInterval(() => {
       const version = order.readVersion();
@@ -233,9 +237,9 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
           setAgents(installed ?? {});
         })
         .catch(() => {});
-    }, hasAgents ? 3000 : 10000);
+    }, pollEvery);
     return () => clearInterval(timer);
-  }, [hasAgents]);
+  }, [pollEvery]);
 
   async function runProbe(node: Node) {
     setBusyId(node.id);

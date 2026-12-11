@@ -74,3 +74,23 @@ func TestMigrateRefusesDatabaseAheadOfBuild(t *testing.T) {
 		t.Errorf("报错没说清原因: %v", err)
 	}
 }
+
+func TestMigrateDropsRetiredProbeAndQualityTables(t *testing.T) {
+	ctx := context.Background()
+	st := openTemp(t)
+
+	for _, table := range []string{
+		"probe_clients", "probe_metrics", "probe_ping_tasks", "probe_ping", "probe_settings",
+		"quality_results", "speed_results", "speed_runs", "speed_jobs",
+		"block_checks", "return_routes", "latency_samples",
+	} {
+		var n int
+		if err := st.db.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {
+			t.Fatalf("check table %s: %v", table, err)
+		}
+		if n != 0 {
+			t.Errorf("retired table %s still exists after full migration", table)
+		}
+	}
+}

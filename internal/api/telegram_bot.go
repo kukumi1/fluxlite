@@ -29,7 +29,6 @@ var telegramMethods = []string{"getMe", "getUpdates", "sendMessage", "editMessag
 // telegramCommands is the menu Telegram shows when "/" is typed.
 var telegramCommands = []map[string]string{
 	{"command": "menu", "description": "菜单与整体仪表盘"},
-	{"command": "speed", "description": "测速：选机器、运营商和测速点"},
 	{"command": "nodes", "description": "机器列表"},
 	{"command": "routes", "description": "链路列表"},
 	{"command": "singbox", "description": "节点列表"},
@@ -259,9 +258,6 @@ func (s *Server) processTelegramUpdate(ctx context.Context, cfg telegramConfig, 
 			s.log.Debug("Telegram callback acknowledgement failed")
 		}
 	}
-	if s.telegramSpeed(ctx, cfg, from, update, command) {
-		return
-	}
 	if s.telegramDirect(ctx, cfg, from, command, update.Callback != nil) {
 		return
 	}
@@ -298,7 +294,7 @@ func telegramMenu(panelURL, page string) map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]any{
 		{callback("整体仪表盘", "dashboard"), callback("链路", "routes")},
 		{callback("机器", "nodes"), callback("节点", "singbox")},
-		{callback("链路流量", "traffic:0"), callback("🚀 测速", "sp:menu")},
+		{callback("链路流量", "traffic:0")},
 		{{"text": "打开内嵌面板 · 查看与管理", "web_app": map[string]string{"url": strings.TrimRight(panelURL, "/") + "/telegram?tab=" + page}}},
 	}}
 }
@@ -329,7 +325,7 @@ func (s *Server) telegramView(ctx context.Context, page string) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		metrics, err := s.nodeMetrics(ctx)
+		metrics, err := s.svc.NodeMetrics(ctx)
 		if err != nil {
 			return "", err
 		}

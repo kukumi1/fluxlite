@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeft, ArrowRight, Cpu, Download, Info, KeyRound, Radio, RadioTower, Settings2, Timer, Wrench } from "lucide-react";
+import { ArrowLeft, ArrowRight, Cpu, Download, Info, KeyRound, RadioTower, Settings2, Timer, Wrench } from "lucide-react";
 import {
   api,
   ApiError,
@@ -17,9 +17,6 @@ interface Props {
   nodes: Node[];
   onClose: () => void;
   onEnrolled: () => void;
-  /** A machine already reporting through its agent: its name and address,
-   *  so the command gives it SSH and keeps that agent. */
-  initial?: { name: string; host: string };
 }
 
 const SCRIPT_STEPS = [
@@ -28,7 +25,6 @@ const SCRIPT_STEPS = [
   { icon: Download, tone: "peach", title: "安装 realm", text: "从面板下载，机器不需要能访问 GitHub" },
   { icon: Wrench, tone: "sun", title: "辅助工具", text: "tcpdump 与 iptables，用于验证投递与统计流量；装不上不影响转发" },
   { icon: RadioTower, tone: "lime", title: "回连验证", text: "回报系统信息，面板当场回连并告诉你结果" },
-  { icon: Radio, tone: "sky", title: "探针 agent", text: "开了探针公开页时顺带装上，机器一出现就有实时数据；装不上不影响转发" },
 ] as const;
 
 function expiryText(expiresAt: string): string {
@@ -37,10 +33,10 @@ function expiryText(expiresAt: string): string {
   return `${at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 前有效（约 ${minutes} 分钟）· 仅可使用一次`;
 }
 
-export function EnrollDialog({ nodes, onClose, onEnrolled, initial }: Props) {
+export function EnrollDialog({ nodes, onClose, onEnrolled }: Props) {
   const [form, setForm] = useState<EnrollRequest>({
-    name: initial?.name ?? "",
-    host: initial?.host ?? "",
+    name: "",
+    host: "",
     ssh_port: 22,
     ssh_user: "root",
     port_start: DEFAULT_PORT_START,

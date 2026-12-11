@@ -85,7 +85,7 @@ func New(cfg Config) *Watcher {
 // sample interval promises.
 func (w *Watcher) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(10)
+	wg.Add(7)
 
 	go func() {
 		defer wg.Done()
@@ -115,47 +115,8 @@ func (w *Watcher) Run(ctx context.Context) {
 		defer wg.Done()
 		w.loop(ctx, w.sample, w.checkAlerts, false)
 	}()
-	go func() {
-		defer wg.Done()
-		w.loop(ctx, routeTraceCheck, w.traceReturnRoutes, false)
-	}()
-	go func() {
-		defer wg.Done()
-		w.loop(ctx, routeTraceCheck, w.checkBlocks, false)
-	}()
-	go func() {
-		defer wg.Done()
-		w.loop(ctx, routeTraceCheck, w.pruneSpeedtests, true)
-	}()
 
 	wg.Wait()
-}
-
-// sampleNodeMetrics refreshes resource snapshots independently of route
-// liveness. A node with no routes still appears live on the dashboard, and a
-// slow route probe cannot delay its CPU/memory/disk reading.
-// routeTraceCheck is how often the watcher looks for return routes due for a
-// trace. Each one is traced about once a day; this only bounds how late.
-const routeTraceCheck = 10 * time.Minute
-
-func (w *Watcher) traceReturnRoutes(ctx context.Context) {
-	if err := w.svc.TraceReturnRoutes(ctx); err != nil {
-		w.log.Warn("return route tracing", "error", err)
-	}
-}
-
-// checkBlocks runs the block check when the last one is six hours old; the
-// panel restarting does not restart that clock.
-func (w *Watcher) checkBlocks(ctx context.Context) {
-	if err := w.svc.BlockCheckDue(ctx); err != nil {
-		w.log.Warn("block check", "error", err)
-	}
-}
-
-func (w *Watcher) pruneSpeedtests(ctx context.Context) {
-	if err := w.svc.PruneSpeedtests(ctx); err != nil {
-		w.log.Warn("prune speed tests", "error", err)
-	}
 }
 
 // checkAlerts reports machines and routes whose state changed since the

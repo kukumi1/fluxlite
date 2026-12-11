@@ -8,8 +8,6 @@ import {
   type Node,
   type NodeInput,
   type NodeMetrics,
-  type ProbeDisplay,
-  type ProbeMachine,
   type ProbeResult,
   ipv6DialAddress,
 } from "../api";
@@ -19,7 +17,6 @@ import {
   ArrowUp,
   ChevronDown,
   Cpu,
-  CalendarClock,
   Download,
   Gauge,
   Hash,
@@ -28,7 +25,6 @@ import {
   Network,
   Pencil,
   Plus,
-  Radio,
   RotateCcw,
   Server,
   TerminalSquare,
@@ -53,11 +49,8 @@ import { useLayoutView, ViewSwitch } from "../components/ViewSwitch";
 import { Drawer } from "../components/Drawer";
 import { ChoiceGroup, DrawerActions, FormBlock, SwitchField } from "../components/DrawerForm";
 import "./management-redesign.css";
-import "./probe.css";
 import { regionOf, toneOf } from "../lib/region";
 import { EnrollDialog } from "./EnrollDialog";
-import { AgentEnrollDialog, flagCode, MachineDialog } from "./ProbeAdmin";
-import { expiryDate, expiryLeft, expiryOf, expiryTitle } from "../lib/expiry";
 import { ReinstallDialog } from "./ReinstallDialog";
 
 const emptyInput: NodeInput = {
@@ -86,70 +79,13 @@ function statusTag(n: Node) {
   return <span className={`pill ${tone}`}><i />{label}</span>;
 }
 
-// liveTag marks readings that come from the machine's agent, live, rather
-// than the panel's SSH sample every ten seconds.
-function liveTag(m: NodeMetrics | undefined) {
-  return m?.source === "agent" ? <span className="tag live-tag" title="CPU、内存、网速来自这台机器上的 agent，每几秒更新">实时</span> : null;
-}
-
-// Agents report every few seconds; with one on a machine the page follows
-// it closely enough to read as live.
-const LIVE_REFRESH_MS = 3000;
-
-function MachineBadge({ name, region }: { name: string; region?: string | null }) {
-  const code = region ?? regionOf(name);
+function MachineBadge({ name }: { name: string }) {
+  const code = regionOf(name);
   return (
     <span className={`machine-badge tone-${toneOf(code)}`} title={code ?? undefined} aria-hidden>
       {code ? <>{code}<Flag code={code} /></> : <Server size={17} />}
     </span>
   );
-}
-
-// A machine known only by its agent: it reports, but the panel holds no SSH
-// for it, so it shows the same way with nothing it cannot do.
-type AgentRow = ProbeMachine & { id: string };
-
-const asAgentRow = (m: ProbeMachine): AgentRow => ({ ...m, id: m.uuid });
-
-const agentRegion = (m: ProbeMachine) => flagCode(m.display.region) ?? regionOf(m.name);
-
-// reportMetrics reads an agent's report as the panel's own readings, so the
-// machine is drawn by the same rings and bars as the rest.
-function reportMetrics(m: ProbeMachine): NodeMetrics | undefined {
-  const r = m.report;
-  if (!r) return undefined;
-  return {
-    node_id: 0, cpu_percent: r.cpu.usage, cores: m.info.cpu_cores ?? null, cpu_model: m.info.cpu_name ?? "",
-    mem_total: r.ram.total, mem_used: r.ram.used, swap_total: r.swap.total, swap_used: r.swap.used,
-    disk_total: r.disk.total, disk_used: r.disk.used, load1: r.load.load1, load5: r.load.load5, load15: r.load.load15,
-    uptime_sec: r.uptime, kernel: "", net_rx_bytes: r.network.totalDown, net_tx_bytes: r.network.totalUp,
-    net_rx_rate: r.network.down, net_tx_rate: r.network.up, mem_source: "host", container: "", source: "agent",
-    collected_at: new Date(m.at * 1000).toISOString(),
-  };
-}
-
-function agentStatusTag(m: ProbeMachine) {
-  if (m.online) return <span className="pill ok"><i />在线</span>;
-  return m.at ? <span className="pill err"><i />离线</span> : <span className="pill"><i />等待上报</span>;
-}
-
-const agentSystem = (m: ProbeMachine) => [m.info.os, m.info.arch].filter(Boolean).join(" · ") || "agent 还没上报系统信息";
-
-const agentOnlyTag = <span className="tag" title="面板没有这台机器的 SSH，所以不能转发、测速、开终端；点「补 SSH」补上">仅 agent</span>;
-
-// ExpiryTag is how long a machine has left, by the expiry set on the probe
-// page: a chip on a card, a tag on a list row; nothing when none is set.
-function ExpiryTag({ display, chip = false }: { display: ProbeDisplay | undefined; chip?: boolean }) {
-  const e = expiryOf(display);
-  if (!e) return null;
-  if (chip) {
-    return (
-      <span className={`machine-chip expiry-chip${e.tone ? ` is-${e.tone}` : ""}`} title={expiryTitle(e)}>
-        <b>到期</b><code>{expiryDate(e)}</code>{expiryLeft(e)}{e.autoRenew && <small>自动续费</small>}
-      </span>
-    );
-  }
-  return <span className={`tag expiry-tag${e.tone ? ` is-${e.tone}` : ""}`} title={expiryTitle(e)}>{expiryLeft(e)} · {expiryDate(e)}</span>;
 }
 
 function SummaryFigure({ icon: Icon, tone, label, value, note }: { icon: LucideIcon; tone: string; label: string; value: string; note?: string }) {
@@ -211,10 +147,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   const [reinstalling, setReinstalling] = useState<Node | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<Record<string, NodeMetrics>>({});
-  const [probeMachines, setProbeMachines] = useState<ProbeMachine[]>([]);
-  const [editingProbe, setEditingProbe] = useState<ProbeMachine | null>(null);
-  const [agentEnrolling, setAgentEnrolling] = useState(false);
-  const [enrollDraft, setEnrollDraft] = useState<{ name: string; host: string } | null>(null);
   const [view, chooseView] = useLayoutView("fluxlite-nodes-view", "list");
   const [confirm, confirmDialog] = useConfirm();
 
@@ -222,30 +154,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
     items: nodes, setItems: setNodes, save: api.reorderNodes, reload: api.listNodes, onError: setError,
     disabled: busyId !== null || creating || !!editing || enrolling || !!reinstalling,
   });
-
-  const agentRows = probeMachines.filter((m) => m.node_id === null).map(asAgentRow);
-  const agentOrder = useManualOrder<string, AgentRow>({
-    items: agentRows,
-    setItems: (rows) => setProbeMachines((cur) => [...cur.filter((m) => m.node_id !== null), ...rows]),
-    save: api.reorderProbeMachines,
-    reload: async () => (await loadProbe())?.filter((m) => m.node_id === null).map(asAgentRow) ?? null,
-    onError: setError,
-    disabled: creating || !!editing || !!editingProbe,
-  });
-
-  function agentActions(m: AgentRow, iconOnly: boolean) {
-    return (
-      <div className="machine-actions">
-        <div className="machine-actions-main">
-          <ActionButton iconOnly={iconOnly} label="补 SSH" icon={KeyRound} title="生成一条命令到这台机器上执行，面板就能 SSH 进去转发、测速、开终端，现有的 agent 保留" disabled={agentOrder.pending} onClick={() => addSSH(m)} />
-          <ActionButton iconOnly={iconOnly} label="探针" icon={Radio} title="agent、公开页上的价格到期等" onClick={() => setEditingProbe(m)} />
-        </div>
-        <div className="machine-actions-side">
-          <ActionButton iconOnly={iconOnly} label="删除" icon={Trash2} className="ghost danger" disabled={agentOrder.pending} onClick={() => void removeProbe(m)} />
-        </div>
-      </div>
-    );
-  }
 
   const fail = (err: unknown) =>
     setError(err instanceof ApiError ? err.message : "请求失败");
@@ -265,13 +173,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
             <ActionButton iconOnly={iconOnly} label="装内核" icon={Download} title="转发内核会在第一次下发链路时自动安装，这里可以提前装好" disabled={busy} onClick={() => void installRealm(n)} />
           )}
           <ActionButton iconOnly={iconOnly} label="编辑" icon={Pencil} disabled={order.pending} onClick={() => setEditing(n)} />
-          {probeByNode.get(n.id) && <ActionButton iconOnly={iconOnly} label="探针" icon={Radio} title="agent、公开页上的价格到期等" onClick={() => setEditingProbe(probeByNode.get(n.id) ?? null)} />}
-          {!telegram && (
-            <ActionButton iconOnly={iconOnly} label={busyId === -n.id ? "安装中…" : probeByNode.get(n.id) ? "重装 agent" : "装 agent"} icon={Download}
-              className={busyId === -n.id ? "is-busy" : ""}
-              title={probeByNode.get(n.id) ? "面板 SSH 进去用这台机器原来的身份重装 agent，agent 连不上、版本太旧时用" : "面板 SSH 进去装上探针 agent，之后这台机器显示实时数据"}
-              disabled={busy || busyId === -n.id || n.status !== "online"} onClick={() => void installAgent(n)} />
-          )}
         </div>
         <div className="machine-actions-side">
           {!telegram && <ActionButton iconOnly={iconOnly} label="重装" icon={RotateCcw} className="ghost" title="机器重装过系统？在这里拿一条命令重新接管，链路不用重建" disabled={order.pending} onClick={() => setReinstalling(n)} />}
@@ -281,17 +182,12 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
     );
   }
 
-  // The probe is optional to this page: if it cannot be read, the machines
-  // still show with their SSH samples.
-  const loadProbe = () => api.probeOverview().then((o) => o.machines, () => null);
-
   async function load() {
     const version = order.readVersion();
     try {
-      const [list, snapshot, probes] = await Promise.all([api.listNodes(), api.metrics(), loadProbe()]);
+      const [list, snapshot] = await Promise.all([api.listNodes(), api.metrics()]);
       if (order.acceptsRead(version)) setNodes(list ?? []);
       setMetrics(snapshot ?? {});
-      if (probes) setProbeMachines(probes);
     } catch (err) {
       fail(err);
     }
@@ -306,61 +202,15 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   useEffect(() => {
     const timer = setInterval(() => {
       const version = order.readVersion();
-      Promise.all([api.listNodes(), api.metrics(), loadProbe()])
-        .then(([list, snapshot, probes]) => {
+      Promise.all([api.listNodes(), api.metrics()])
+        .then(([list, snapshot]) => {
           if (order.acceptsRead(version)) setNodes(list ?? []);
           setMetrics(snapshot ?? {});
-          if (probes) setProbeMachines(probes);
         })
         .catch(() => {});
     }, 10000);
     return () => clearInterval(timer);
   }, []);
-
-  const hasAgents = probeMachines.length > 0;
-  useEffect(() => {
-    if (!hasAgents) return;
-    const timer = setInterval(() => {
-      Promise.all([api.metrics(), loadProbe()])
-        .then(([snapshot, probes]) => {
-          setMetrics(snapshot ?? {});
-          if (probes) setProbeMachines(probes);
-        })
-        .catch(() => {});
-    }, LIVE_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [hasAgents]);
-
-  async function removeProbe(m: ProbeMachine) {
-    const ok = await confirm({
-      title: `删除探针机器 ${m.name}？`,
-      body: "这台机器的探针历史会一起删掉，它的 agent 也会因为 token 失效而连不上。要重新接入得在机器上重新装 agent。",
-      confirmLabel: "删除",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api.deleteProbeMachine(m.uuid);
-      setNotice(`已删除探针机器 ${m.name}`);
-      await load();
-    } catch (err) {
-      fail(err);
-    }
-  }
-
-  // Giving an agent-only machine SSH is the same one command as enrolling a
-  // new one: run on the machine, it lets the panel in and keeps the agent.
-  // The Telegram app has no enrollment, so there it is the manual form.
-  function addSSH(m: ProbeMachine) {
-    const draft = { name: m.name, host: m.info.ipv4 || m.info.ipv6 || "" };
-    if (telegram) {
-      setCreateInput({ ...emptyInput, ...draft });
-      setCreating(true);
-      return;
-    }
-    setEnrollDraft(draft);
-    setEnrolling(true);
-  }
 
   async function runProbe(node: Node) {
     setBusyId(node.id);
@@ -369,23 +219,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
     try {
       const result = await api.probeNode(node.id);
       setProbe({ node: node.name, result });
-      await load();
-    } catch (err) {
-      fail(err);
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  // The busy marker is the node's negated ID, so the agent's install does
-  // not show as a probe of the same machine.
-  async function installAgent(node: Node) {
-    setBusyId(-node.id);
-    setError("");
-    setNotice("");
-    try {
-      await api.installNodeAgent(node.id);
-      setNotice(`${node.name} 的 agent 已装好，几秒后开始显示实时数据`);
       await load();
     } catch (err) {
       fail(err);
@@ -440,28 +273,16 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   const shownNodes = searchedNodes.filter((node) => statusFilter === "all" || node.status === statusFilter);
   const unknownCount = searchedNodes.filter((n) => n.status === "unknown").length;
   const visibleIDs = shownNodes.map(item => item.id);
-
-  const agentStatus = (m: ProbeMachine) => (m.online ? "online" : "offline");
-  const searchedAgents = agentRows.filter((m) => `${m.name} ${m.info.ipv4 ?? ""} ${m.info.ipv6 ?? ""} ${m.info.os ?? ""}`.toLowerCase().includes(query));
-  const shownAgents = searchedAgents.filter((m) => statusFilter === "all" || agentStatus(m) === statusFilter);
-  const visibleAgentIDs = shownAgents.map((m) => m.id);
-  const agentMetrics = new Map(shownAgents.map((m) => [m.id, reportMetrics(m)]));
-  const shownCount = shownNodes.length + shownAgents.length;
-  const totalCount = nodes.length + agentRows.length;
+  const shownCount = shownNodes.length;
+  const totalCount = nodes.length;
 
   // 汇总只算量到了的机器：没读数的机器不是空闲，把它当 0 平均进去会把数字拉低。
-  const readings = [...shownNodes.map((n) => metrics[n.id]), ...agentMetrics.values()].filter((m): m is NodeMetrics => !!m);
+  const readings = shownNodes.map((n) => metrics[n.id]).filter((m): m is NodeMetrics => !!m);
   const cpuReadings = readings.map((m) => m.cpu_percent).filter((v): v is number => v !== null);
   const memUsed = readings.reduce((sum, m) => sum + (m.mem_used ?? 0), 0);
   const memTotal = readings.reduce((sum, m) => sum + (m.mem_total ?? 0), 0);
   const netRate = readings.reduce((sum, m) => sum + (m.net_rx_rate ?? 0) + (m.net_tx_rate ?? 0), 0);
-  const onlineCount = shownNodes.filter((n) => n.status === "online").length + shownAgents.filter((m) => m.online).length;
-  const probeByNode = new Map(probeMachines.filter((m) => m.node_id !== null).map((m) => [m.node_id as number, m]));
-  // Machines due within a month, soonest first, of those shown.
-  const dueSoon = [
-    ...shownNodes.map((n) => ({ name: n.name, e: expiryOf(probeByNode.get(n.id)?.display) })),
-    ...shownAgents.map((a) => ({ name: a.name, e: expiryOf(a.display) })),
-  ].flatMap(({ name, e }) => (e && e.days <= 30 ? [{ name, e }] : [])).sort((a, b) => a.e.days - b.e.days);
+  const onlineCount = shownNodes.filter((n) => n.status === "online").length;
 
   return (
     <div className="management-page machines-management">
@@ -470,10 +291,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
         actions={
           <>
             {nodes.length > 0 && <ViewSwitch view={view} onChange={chooseView} />}
-            {!telegram && <button className="btn" onClick={() => setAgentEnrolling(true)} title="在机器上装 agent，实时上报 CPU、内存、网速">
-              <Radio size={15} />
-              接入 agent
-            </button>}
             <button className="btn" disabled={order.pending} onClick={() => setCreating(true)}>
               手动添加
             </button>
@@ -497,9 +314,9 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
         filter={statusFilter}
         onFilter={setStatusFilter}
         filters={[
-          { value: "all", label: "全部", count: searchedNodes.length + searchedAgents.length },
-          { value: "online", label: "在线", count: searchedNodes.filter((n) => n.status === "online").length + searchedAgents.filter((m) => m.online).length, tone: "ok" },
-          { value: "offline", label: "离线", count: searchedNodes.filter((n) => n.status === "offline").length + searchedAgents.filter((m) => !m.online).length, tone: "err" },
+          { value: "all", label: "全部", count: searchedNodes.length },
+          { value: "online", label: "在线", count: searchedNodes.filter((n) => n.status === "online").length, tone: "ok" },
+          { value: "offline", label: "离线", count: searchedNodes.filter((n) => n.status === "offline").length, tone: "err" },
           ...(unknownCount > 0 || statusFilter === "unknown" ? [{ value: "unknown", label: "未知", count: unknownCount, tone: "warn" as const }] : []),
         ]}
       />
@@ -509,8 +326,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
           <SummaryFigure icon={Cpu} tone="sky" label="平均 CPU" value={cpuReadings.length ? `${Math.round(cpuReadings.reduce((a, b) => a + b, 0) / cpuReadings.length)}%` : "—"} note={cpuReadings.length ? `${cpuReadings.length} 台有读数` : undefined} />
           <SummaryFigure icon={MemoryStick} tone="lilac" label="内存占用" value={memTotal ? formatBytes(memUsed) : "—"} note={memTotal ? `/ ${formatBytes(memTotal)}` : undefined} />
           <SummaryFigure icon={Gauge} tone="peach" label="实时网速 · 入 + 出" value={readings.length ? formatRate(netRate) : "—"} />
-          <SummaryFigure icon={CalendarClock} tone="sun" label="30 天内到期" value={`${dueSoon.length}`}
-            note={dueSoon.length ? `${expiryDate(dueSoon[0].e)} ${dueSoon[0].name}` : "台"} />
         </dl>
       )}
       {totalCount > 0 && shownCount === 0 && <Card><p className="muted">没有符合筛选条件的机器。</p></Card>}
@@ -546,10 +361,10 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
                       <div className="machine-list-identity">
                         <SortHandle {...order.handleProps(n.id, n.name, visibleIDs)} />
                         <MachineBadge name={n.name} />
-                        <div><div className="machine-list-name"><strong>{n.name}</strong><button type="button" className="machine-detail-toggle" aria-expanded={!!expandedDetails[n.id]} aria-controls={`${detailsPrefix}-${n.id}`} aria-label={`${expandedDetails[n.id] ? "收起" : "展开"} ${n.name} 连接详情`} title="连接详情" onClick={() => setExpandedDetails((current) => ({ ...current, [n.id]: !current[n.id] }))}><ChevronDown size={15} /></button></div><div className="machine-list-system">{systemCell(n)}</div>{m?.container && <span className="tag" title={caveat ?? "运行在容器里"}>{m.container}</span>}<ExpiryTag display={probeByNode.get(n.id)?.display} /></div>
+                        <div><div className="machine-list-name"><strong>{n.name}</strong><button type="button" className="machine-detail-toggle" aria-expanded={!!expandedDetails[n.id]} aria-controls={`${detailsPrefix}-${n.id}`} aria-label={`${expandedDetails[n.id] ? "收起" : "展开"} ${n.name} 连接详情`} title="连接详情" onClick={() => setExpandedDetails((current) => ({ ...current, [n.id]: !current[n.id] }))}><ChevronDown size={15} /></button></div><div className="machine-list-system">{systemCell(n)}</div>{m?.container && <span className="tag" title={caveat ?? "运行在容器里"}>{m.container}</span>}</div>
                       </div>
                     </div>
-                    <div className="machine-list-status">{statusTag(n)}{liveTag(m)}</div>
+                    <div className="machine-list-status">{statusTag(n)}</div>
                     <div className="machine-list-resource machine-list-cpu"><MetricBar label="CPU" percent={m?.cpu_percent ?? null} detail={m?.cores ? `${m.cores} 核` : undefined} caveat={caveat} /></div>
                     <div className="machine-list-resource machine-list-memory"><MetricBar label="内存" percent={percentOf(m?.mem_used ?? null, m?.mem_total ?? null)} detail={ratioText(m?.mem_used ?? null, m?.mem_total ?? null)} caveat={caveat} /></div>
                     <div className="machine-list-resource machine-list-disk"><MetricBar label="磁盘" percent={percentOf(m?.disk_used ?? null, m?.disk_total ?? null)} detail={ratioText(m?.disk_used ?? null, m?.disk_total ?? null)} /></div>
@@ -561,29 +376,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
                       {ipv6 && <span className="machine-address" title={v6Title(n)}><span className="machine-address-label">IPv6</span><code>{ipv6}</code><CopyIconButton text={ipv6} title="复制 IPv6 地址" />{n.ipv6_entry && <span className="tag">映射</span>}</span>}
                     </div>
                     <div className="machine-address-meta"><span>端口池 <code>{n.port_start}–{n.port_end}</code></span><span>UDP {udpTag(n)}</span><span>跳板 <strong>{viaName(n)}</strong></span></div>
-                  </div>
-                </div>
-              );
-            })}
-            {shownAgents.map((a) => {
-              const m = agentMetrics.get(a.id);
-              const target = agentOrder.targetProps(a.id, visibleAgentIDs);
-              const region = agentRegion(a);
-              return (
-                <div role="listitem" key={a.id} {...target} className={`lane-row machine-lane tone-${toneOf(region)} ${target.className}`}>
-                  <div className="machine-resource-row">
-                    <div className="machine-identity-cell">
-                      <div className="machine-list-identity">
-                        <SortHandle {...agentOrder.handleProps(a.id, a.name, visibleAgentIDs)} />
-                        <MachineBadge name={a.name} region={region} />
-                        <div><div className="machine-list-name"><strong>{a.name}</strong></div><div className="machine-list-system">{agentSystem(a)}</div>{agentOnlyTag}<ExpiryTag display={a.display} /></div>
-                      </div>
-                    </div>
-                    <div className="machine-list-status">{agentStatusTag(a)}{a.online && liveTag(m)}</div>
-                    <div className="machine-list-resource machine-list-cpu"><MetricBar label="CPU" percent={m?.cpu_percent ?? null} detail={m?.cores ? `${m.cores} 核` : undefined} /></div>
-                    <div className="machine-list-resource machine-list-memory"><MetricBar label="内存" percent={percentOf(m?.mem_used ?? null, m?.mem_total ?? null)} detail={ratioText(m?.mem_used ?? null, m?.mem_total ?? null)} /></div>
-                    <div className="machine-list-resource machine-list-disk"><MetricBar label="磁盘" percent={percentOf(m?.disk_used ?? null, m?.disk_total ?? null)} detail={ratioText(m?.disk_used ?? null, m?.disk_total ?? null)} /></div>
-                    <div className="machine-list-actions">{agentActions(a, true)}</div>
                   </div>
                 </div>
               );
@@ -608,7 +400,6 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
                   </div>
                   <div className="machine-card-status">
                     {statusTag(n)}
-                    {liveTag(m)}
                     {m?.container && <span className="tag" title={caveat ?? "运行在容器里"}>{m.container}</span>}
                   </div>
                 </div>
@@ -633,74 +424,14 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
                   <span className="machine-chip"><b>端口池</b><code>{n.port_start}–{n.port_end}</code></span>
                   <span className="machine-chip"><b>UDP</b>{udpTag(n)}</span>
                   <span className="machine-chip"><b>跳板</b>{viaName(n)}</span>
-                  <ExpiryTag display={probeByNode.get(n.id)?.display} chip />
                 </div>
 
                 {nodeActions(n, false)}
               </Card>
             );
           })}
-          {shownAgents.map((a, i) => {
-            const m = agentMetrics.get(a.id);
-            const target = agentOrder.targetProps(a.id, visibleAgentIDs);
-            const region = agentRegion(a);
-            return (
-              <Card index={shownNodes.length + i} key={a.id} {...target} className={`machine-card tone-${toneOf(region)} ${target.className}`}>
-                <div className="machine-card-head">
-                  <SortHandle {...agentOrder.handleProps(a.id, a.name, visibleAgentIDs)} />
-                  <MachineBadge name={a.name} region={region} />
-                  <div className="machine-card-title">
-                    <h2>{a.name}</h2>
-                    <div className="machine-card-system" title={m?.cpu_model || undefined}>{agentSystem(a)}</div>
-                  </div>
-                  <div className="machine-card-status">
-                    {agentStatusTag(a)}
-                    {a.online && liveTag(m)}
-                  </div>
-                </div>
-
-                <div className="machine-rings">
-                  <MetricRing label="CPU" percent={m?.cpu_percent ?? null} detail={m?.cores ? `${m.cores} 核` : undefined} />
-                  <MetricRing label="内存" percent={percentOf(m?.mem_used ?? null, m?.mem_total ?? null)} detail={ratioText(m?.mem_used ?? null, m?.mem_total ?? null)} />
-                  <MetricRing label="磁盘" percent={percentOf(m?.disk_used ?? null, m?.disk_total ?? null)} detail={ratioText(m?.disk_used ?? null, m?.disk_total ?? null)} />
-                  {m?.swap_total ? <MetricRing label="交换" percent={percentOf(m.swap_used, m.swap_total)} detail={ratioText(m.swap_used, m.swap_total)} /> : null}
-                </div>
-
-                <dl className="leader-rows">
-                  <div><dt>网速</dt><dd>{m ? <><ArrowDown size={11} />{formatRate(m.net_rx_rate ?? 0)} <ArrowUp size={11} />{formatRate(m.net_tx_rate ?? 0)}</> : "—"}</dd></div>
-                  <div><dt>累计</dt><dd>{m ? `↓ ${formatBytes(m.net_rx_bytes ?? 0)} ／ ↑ ${formatBytes(m.net_tx_bytes ?? 0)}` : "—"}</dd></div>
-                  <div><dt>负载</dt><dd>{m ? `${(m.load1 ?? 0).toFixed(2)} / ${(m.load5 ?? 0).toFixed(2)} / ${(m.load15 ?? 0).toFixed(2)}` : "—"}</dd></div>
-                  <div><dt>开机</dt><dd>{m?.uptime_sec ? formatUptime(m.uptime_sec) : "—"}</dd></div>
-                </dl>
-
-                <div className="machine-chips">
-                  {agentOnlyTag}
-                  <ExpiryTag display={a.display} chip />
-                  {a.info.ipv4 && <span className="machine-chip"><b>IPv4</b><code>{a.info.ipv4}</code><CopyIconButton text={a.info.ipv4} title="复制 IPv4 地址" /></span>}
-                  {a.info.ipv6 && <span className="machine-chip"><b>IPv6</b><code>{a.info.ipv6}</code><CopyIconButton text={a.info.ipv6} title="复制 IPv6 地址" /></span>}
-                </div>
-
-                {agentActions(a, false)}
-              </Card>
-            );
-          })}
         </div>
       )}
-
-      {editingProbe && (
-        <MachineDialog
-          machine={editingProbe}
-          nodes={nodes.map((n) => ({ id: n.id, name: n.name }))}
-          onClose={() => setEditingProbe(null)}
-          onSaved={() => {
-            setEditingProbe(null);
-            setNotice("已保存");
-            void load();
-          }}
-        />
-      )}
-
-      {agentEnrolling && <AgentEnrollDialog onClose={() => setAgentEnrolling(false)} />}
 
       {removed && (
         <Modal title={`节点 ${removed} 已从面板删除`} onClose={() => setRemoved(null)}>
@@ -733,11 +464,7 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
       {!telegram && enrolling && (
         <EnrollDialog
           nodes={nodes}
-          initial={enrollDraft ?? undefined}
-          onClose={() => {
-            setEnrolling(false);
-            setEnrollDraft(null);
-          }}
+          onClose={() => setEnrolling(false)}
           onEnrolled={() => void load()}
         />
       )}

@@ -2,9 +2,7 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/kukumi1/fluxlite/internal/service"
 )
@@ -58,71 +56,4 @@ func (s *Server) telegramBound(r *http.Request) bool {
 	}
 	cfg := s.telegram.cfg
 	return cfg.Enabled && cfg.Token != "" && cfg.BoundUserID > 0
-}
-
-func (s *Server) handleLatencyOverview(w http.ResponseWriter, r *http.Request) {
-	overview, err := s.svc.LatencyOverview(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "读取线路质量失败")
-		return
-	}
-	writeJSON(w, http.StatusOK, overview)
-}
-
-func (s *Server) handleSaveLatencyTargets(w http.ResponseWriter, r *http.Request) {
-	var targets []service.LatencyTarget
-	if err := decodeJSON(r, &targets); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := s.svc.SetLatencyTargets(r.Context(), targets); err != nil {
-		if errors.Is(err, service.ErrLatencyTargets) {
-			writeError(w, http.StatusBadRequest, "测试点设置无效：名称不能重复，地址和端口要有效，最多启用 12 个")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "保存测试点失败")
-		return
-	}
-	s.audit(r, "latency.targets", "测试点", strconv.Itoa(len(targets)))
-	writeJSON(w, http.StatusOK, targets)
-}
-
-func (s *Server) handleTraceReturnRoutes(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	if err := s.svc.TraceNodeReturnRoutes(r.Context(), id); err != nil {
-		writeError(w, statusForError(err), "回程检测失败："+err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleBlockCheck(w http.ResponseWriter, r *http.Request) {
-	results, err := s.svc.BlockCheck(r.Context())
-	if err != nil {
-		writeError(w, statusForError(err), "封锁检测失败："+err.Error())
-		return
-	}
-	s.audit(r, "latency.block_check", "全部机器", fmt.Sprintf("%d 台机器", len(results)))
-	writeJSON(w, http.StatusOK, results)
-}
-
-func (s *Server) handleSaveReturnSettings(w http.ResponseWriter, r *http.Request) {
-	var cfg service.ReturnSettings
-	if err := decodeJSON(r, &cfg); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := s.svc.SetReturnSettings(r.Context(), cfg); err != nil {
-		if errors.Is(err, service.ErrReturnSettings) {
-			writeError(w, http.StatusBadRequest, "回程设置无效：测试点必须来自预设且不能重复")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "保存回程设置失败")
-		return
-	}
-	s.audit(r, "latency.return_settings", "回程测试点", fmt.Sprintf("%d 个测试点，跳过 %d 台机器", len(cfg.Targets), len(cfg.SkipNodes)))
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

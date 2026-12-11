@@ -36,8 +36,6 @@ type alertKind int
 const (
 	alertNode alertKind = iota
 	alertRoute
-	alertLatency
-	alertSpike
 )
 
 // alertSubject is one machine or route as it looks right now.
@@ -134,9 +132,8 @@ func (t *alertTracker) observe(now time.Time, subjects []alertSubject) []alertEv
 
 // AlertDigest reports, as one message ready to send, what changed since the
 // last call: machines going offline or coming back, routes failing or
-// recovering, allowances running low, nodes about to expire, test points
-// turning bad, return routes switching lines, and the daily summary when it
-// is due. It returns "" when there is nothing to say.
+// recovering, allowances running low, sing-box nodes about to expire, and the
+// daily summary when it is due. It returns "" when there is nothing to say.
 //
 // Every tracker advances whether or not its kind of message is switched on,
 // so switching one on later does not replay what happened in between.
@@ -150,42 +147,21 @@ func (s *Service) AlertDigest(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	latency, err := s.latencySubjects(ctx, now, cfg)
-	if err != nil {
-		return "", err
-	}
 	levels, err := s.levelSubjects(ctx, now)
 	if err != nil {
 		return "", err
 	}
-	spikes, err := s.spikeSubjects(ctx, now)
-	if err != nil {
-		return "", err
-	}
-	latency = append(latency, spikes...)
 
 	var parts []string
-	for _, ev := range s.alerts.observe(now, append(subjects, latency...)) {
+	for _, ev := range s.alerts.observe(now, subjects) {
 		if cfg.allows(ev.subject) {
 			parts = append(parts, alertEventText(ev))
 		}
 	}
-	due, err := s.machinesDue(ctx)
-	if err != nil {
-		return "", err
-	}
-	levels = append(levels, machineExpiryLevels(due, now, cfg.MachineExpiryDays)...)
 	for _, ev := range s.levels.observe(levels) {
 		switch {
 		case ev.kind == levelQuota && cfg.Events.Quota, ev.kind == levelExpiry && cfg.Events.Expiry:
 			parts = append(parts, ev.text)
-		case ev.kind == levelMachineExpiry && cfg.Events.MachineExpiry && !cfg.excluded(EventMachineDue, ev.nodeID):
-			parts = append(parts, ev.text)
-		}
-	}
-	for _, notice := range s.drainNotices() {
-		if cfg.allowsNotice(notice) {
-			parts = append(parts, notice.text)
 		}
 	}
 	if cfg.Events.Daily {
@@ -200,24 +176,12 @@ func (s *Service) AlertDigest(ctx context.Context) (string, error) {
 	return strings.Join(parts, "\n\n"), nil
 }
 
-// allowsNotice checks a notice against its event's switch and machines.
-func (a AlertSettings) allowsNotice(n alertNotice) bool {
-	if n.kind == noticeBlocked {
-		return a.Events.Blocked && !a.excluded(EventBlocked, n.nodeID)
-	}
-	return a.Events.RouteChange && !a.excluded(EventRouteChange, n.nodeID)
-}
-
 func (a AlertSettings) allows(sub alertSubject) bool {
 	switch sub.kind {
 	case alertNode:
 		return a.Events.NodeOffline && !a.excluded(EventNodeOffline, sub.nodeID)
 	case alertRoute:
 		return a.Events.RouteDown
-	case alertLatency:
-		return a.Events.Latency && !a.excluded(EventLatency, sub.nodeID)
-	case alertSpike:
-		return a.Events.LatencySpike && !a.excluded(EventLatencySpike, sub.nodeID)
 	}
 	return false
 }
@@ -339,15 +303,6 @@ func alertEventText(ev alertEvent) string {
 		}
 	case sub.kind == alertNode:
 		fmt.Fprintf(&b, "🟢 机器恢复在线：%s（离线 %s）", sub.name, describeOutage(ev.lasted))
-	case sub.kind == alertSpike:
-		b.WriteString(spikeEventText(ev))
-	case sub.kind == alertLatency && ev.failing:
-		fmt.Fprintf(&b, "🟠 线路质量异常：%s", sub.name)
-		for _, reason := range sub.reasons {
-			b.WriteString("\n· " + reason)
-		}
-	case sub.kind == alertLatency:
-		fmt.Fprintf(&b, "🟢 线路质量恢复：%s（持续 %s）", sub.name, describeOutage(ev.lasted))
 	case ev.failing:
 		fmt.Fprintf(&b, "🔴 链路失效：%s", sub.name)
 		for _, reason := range sub.reasons {
@@ -357,16 +312,6 @@ func alertEventText(ev alertEvent) string {
 		fmt.Fprintf(&b, "🟢 链路已恢复：%s（中断 %s）", sub.name, describeOutage(ev.lasted))
 	}
 	return b.String()
-}
-
-// ProbeOfflineText is the notice for a probe machine gone quiet.
-func ProbeOfflineText(name string, seen time.Time) string {
-	return fmt.Sprintf("🔴 机器掉线：%s\n最后上报：%s", name, seen.In(trafficZone).Format("01-02 15:04"))
-}
-
-// ProbeOnlineText is the notice for one reporting again.
-func ProbeOnlineText(name string, lasted time.Duration) string {
-	return fmt.Sprintf("🟢 机器恢复在线：%s（离线 %s）", name, describeOutage(lasted))
 }
 
 func describeOutage(d time.Duration) string {

@@ -655,6 +655,25 @@ func init() {
 	// operator picks one, or picks none, the matching leaves it alone.
 	migrations = append(migrations,
 		`ALTER TABLE probe_clients ADD COLUMN node_manual INTEGER NOT NULL DEFAULT 0`)
+
+	// Probe, line-quality and speed-test responsibilities moved to the
+	// standalone PULSE observatory. Historical slots above stay intact so
+	// schema_version on existing databases lines up; this appended step drops
+	// the retired tables and settings keys cleanly.
+	migrations = append(migrations,
+		`DROP TABLE IF EXISTS probe_metrics;
+		DROP TABLE IF EXISTS probe_ping;
+		DROP TABLE IF EXISTS probe_ping_tasks;
+		DROP TABLE IF EXISTS probe_clients;
+		DROP TABLE IF EXISTS probe_settings;
+		DROP TABLE IF EXISTS quality_results;
+		DROP TABLE IF EXISTS speed_results;
+		DROP TABLE IF EXISTS speed_runs;
+		DROP TABLE IF EXISTS speed_jobs;
+		DROP TABLE IF EXISTS block_checks;
+		DROP TABLE IF EXISTS return_routes;
+		DROP TABLE IF EXISTS latency_samples;
+		DELETE FROM settings WHERE key IN ('latency.targets', 'return.settings');`)
 }
 
 // retiredMigration holds the place of a migration whose feature was withdrawn

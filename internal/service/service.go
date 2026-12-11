@@ -50,20 +50,9 @@ type Service struct {
 	singBoxAdoptionOnce sync.Once
 	singBoxAdoptionGate chan struct{}
 
-	reach   reachability
-	alerts  alertTracker
-	levels  levelTracker
-	notices noticeQueue
-	// traceTool is the tracer pushed to machines for return routes.
-	traceTool TraceTool
-	// speedTool is the speed test client pushed to machines.
-	speedTool TraceTool
-	speed     speedState
-	speedDone func(ctx context.Context, jobID int64, req SpeedRequest)
-	spikeBase spikeBaselines
-	// blockMu keeps the scheduled block check and the page's button from
-	// running over each other.
-	blockMu sync.Mutex
+	reach  reachability
+	alerts alertTracker
+	levels levelTracker
 }
 
 func New(st *store.Store, sealer *cryptox.Sealer, pool *sshx.Pool, ap *applier.Applier, vf *verifier.Verifier, realm applier.RealmSource, log *slog.Logger) *Service {

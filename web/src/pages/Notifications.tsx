@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { Activity, CalendarClock, ChevronDown, ChevronRight, Clock, Gauge, Send, Server, Waypoints, type LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock, Gauge, Send, Server, Waypoints, type LucideIcon } from "lucide-react";
 import { api, ApiError, type AlertSettings, type Node } from "../api";
 import { Banner } from "../components/Modal";
 import { FormBlock, SwitchField } from "../components/DrawerForm";
 import { PageHeader } from "../components/PageHeader";
 import { Flag } from "../components/Flag";
 import { regionOf } from "../lib/region";
-import "./line-quality.css";
+import "./notifications.css";
 
 type EventKey = keyof AlertSettings["events"];
 
@@ -31,8 +31,6 @@ const COLUMNS: EventGroup[][] = [
     {
       title: "机器", icon: Server, events: [
         { key: "node_offline", label: "机器掉线 / 恢复", note: "面板连续约 30 秒连不上才算掉线，重新连上再发一条恢复", perMachine: true },
-        { key: "probe_offline", label: "探针机器掉线 / 恢复", note: "只有 agent 的机器超过 3 分钟没上报算掉线；已关联 SSH 的机器由上一项负责" },
-        { key: "machine_expiry", label: "机器即将到期 / 已到期", note: "按「探针」里填的到期日，提前设定的天数、前一天、到期后各提醒一次；开了自动续费的会自动顺延", perMachine: true },
       ],
     },
     {
@@ -44,23 +42,17 @@ const COLUMNS: EventGroup[][] = [
   ],
   [
     {
-      title: "线路", icon: Waypoints, events: [
+      title: "链路", icon: Waypoints, events: [
         { key: "route_down", label: "链路失效 / 恢复", note: "转发进程没在运行，或某一跳连不上下一跳或落地，持续 30 秒" },
-        { key: "latency", label: "线路质量异常 / 恢复", note: "某个延迟任务持续 6 分钟以上超过上面的阈值；只算已关联 SSH 的机器", perMachine: true },
-        { key: "latency_spike", label: "延迟暴涨 / 恢复", note: "某个延迟任务持续 6 分钟以上高于它过去一天的中位数 2 倍且至少高出 50ms", perMachine: true },
-        { key: "route_change", label: "回程线路变化", note: "每 6 小时检测回程时和上次对比，比如 CN2 GIA 变成 163", perMachine: true },
-        { key: "blocked", label: "IP 被封锁 / 恢复", note: "每 6 小时检测一次，变成 TCP 阻断或疑似 IP 被墙时通知，恢复时再通知一次", perMachine: true },
       ],
     },
     {
       title: "汇总", icon: Clock, events: [
-        { key: "daily", label: "每日汇总", note: "每天在设定时间发一条：机器、链路、昨日流量、快到期的机器、需要处理的事" },
+        { key: "daily", label: "每日汇总", note: "每天在设定时间发一条：机器、链路、昨日转发流量、需要处理的流量与节点到期事项" },
       ],
     },
   ],
 ];
-
-const EXPIRY_DAYS = [3, 7, 15, 30];
 
 export function Notifications() {
   const [settings, setSettings] = useState<AlertSettings | null>(null);
@@ -128,7 +120,7 @@ export function Notifications() {
     <div className="management-page notifications-page">
       <PageHeader
         title="通知"
-        desc="机器、链路和线路质量出问题时推送到个人中心里绑定的 Telegram 账号，恢复时再推一条。同一个问题只提醒一次。和单台机器有关的提醒可以各自选择通知哪些机器。"
+        desc="机器、链路、流量配额与节点到期异常时推送到个人中心里绑定的 Telegram 账号，恢复时再推一条。同一个问题只提醒一次。"
         actions={
           <>
             <button className="btn" disabled={busy || !bound} onClick={() => void test()}><Send size={15} />发送测试</button>
@@ -141,34 +133,11 @@ export function Notifications() {
       {notice && <Banner kind="ok">{notice}</Banner>}
 
       <div className="notify-settings">
-        <FormBlock title="线路质量阈值" icon={Activity} note="按探针延迟任务最近几分钟的结果判断">
-          <div className="notify-inline">
-            <label>
-              丢包超过（%）
-              <input type="number" min={1} max={100} value={settings.loss_percent} onChange={(e) => update({ loss_percent: Number(e.target.value) })} />
-            </label>
-            <label>
-              平均延迟超过（ms）
-              <input type="number" min={0} max={10000} value={settings.latency_ms} onChange={(e) => update({ latency_ms: Number(e.target.value) })} />
-            </label>
-          </div>
-          <p className="hint">延迟填 0 表示不按延迟提醒，只看丢包。</p>
-        </FormBlock>
-
         <FormBlock title="每日汇总" icon={Clock} note="北京时间，每天一条">
           <label>
             发送时间
             <select value={settings.daily_hour} onChange={(e) => update({ daily_hour: Number(e.target.value) })} disabled={!settings.events.daily}>
               {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
-            </select>
-          </label>
-        </FormBlock>
-
-        <FormBlock title="机器到期" icon={CalendarClock} note="提前几天开始提醒，每日汇总也按这个天数列出">
-          <label>
-            提前提醒
-            <select value={settings.machine_expiry_days} onChange={(e) => update({ machine_expiry_days: Number(e.target.value) })} disabled={!settings.events.machine_expiry}>
-              {EXPIRY_DAYS.map((d) => <option key={d} value={d}>{d} 天</option>)}
             </select>
           </label>
         </FormBlock>

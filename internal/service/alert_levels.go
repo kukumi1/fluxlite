@@ -17,7 +17,6 @@ type levelKind int
 const (
 	levelQuota levelKind = iota
 	levelExpiry
-	levelMachineExpiry
 )
 
 // levelSubject is something that only gets worse until it is reset: an
@@ -208,38 +207,4 @@ func formatBytes(n int64) string {
 		i++
 	}
 	return fmt.Sprintf("%.2f %s", value, suffix[i])
-}
-
-// alertNotice is a message raised by work outside the digest, such as the
-// daily return-route trace, waiting for the next digest to carry it.
-type alertNotice struct {
-	nodeID int64
-	kind   noticeKind
-	text   string
-}
-
-type noticeKind int
-
-const (
-	noticeRouteChange noticeKind = iota
-	noticeBlocked
-)
-
-type noticeQueue struct {
-	mu      sync.Mutex
-	pending []alertNotice
-}
-
-func (s *Service) queueNotice(n alertNotice) {
-	s.notices.mu.Lock()
-	defer s.notices.mu.Unlock()
-	s.notices.pending = append(s.notices.pending, n)
-}
-
-func (s *Service) drainNotices() []alertNotice {
-	s.notices.mu.Lock()
-	defer s.notices.mu.Unlock()
-	out := s.notices.pending
-	s.notices.pending = nil
-	return out
 }

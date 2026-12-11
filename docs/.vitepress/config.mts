@@ -3,7 +3,7 @@ import { defineConfig } from "vitepress";
 export default defineConfig({
   lang: "zh-CN",
   title: "fluxlite",
-  description: "轻量级多跳端口转发、sing-box 节点与探针监控面板",
+  description: "轻量级多跳端口转发与 sing-box 节点管理面板",
   base: "/fluxlite/",
   cleanUrls: true,
   lastUpdated: true,

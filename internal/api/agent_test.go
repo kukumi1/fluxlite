@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/kukumi1/fluxlite/internal/agentbin"
 	"github.com/kukumi1/fluxlite/internal/agentproto"
 	"github.com/kukumi1/fluxlite/internal/cryptox"
 	"github.com/kukumi1/fluxlite/internal/model"
@@ -128,13 +129,27 @@ func TestAgentConnectionEndToEnd(t *testing.T) {
 	if code := binary("wrong"); code != http.StatusUnauthorized {
 		t.Fatalf("binary with a wrong token: %d", code)
 	}
-	// Test builds carry no agent; the endpoint says so rather than serving junk.
-	if code := binary("agent-token"); code != http.StatusNotFound {
-		t.Fatalf("binary from a build without agents: %d", code)
+	// Whether this build carries agents depends on whether they were built
+	// first; either way the endpoint must say so plainly.
+	_, bundleErr := agentbin.Binary("amd64")
+	bundled := bundleErr == nil
+	if code, want := binary("agent-token"), map[bool]int{true: http.StatusOK, false: http.StatusNotFound}[bundled]; code != want {
+		t.Fatalf("binary (bundled=%v): %d, want %d", bundled, code, want)
 	}
 
-	// An older agent is upgraded. This build cannot supply one, which must
-	// surface as an upgrade failure rather than a silent loop.
-	hello("1.0.0")
+	// An older agent is told to upgrade. Whether the panel cannot supply a
+	// build or the agent refuses it, the failure must surface rather than
+	// loop silently.
+	old := hello("1.0.0")
+	if bundled {
+		var msg agentproto.Message
+		if err := wsjson.Read(ctx, old, &msg); err != nil || msg.Command == nil || msg.Command.Name != agentproto.CommandUpgrade || msg.Command.Upgrade.SHA256 == "" {
+			t.Fatalf("upgrade command: %+v %v", msg, err)
+		}
+		res := agentproto.Result{ID: msg.Command.ID, Error: "disk full"}
+		if err := wsjson.Write(ctx, old, agentproto.Message{Type: agentproto.TypeResult, Result: &res}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	eventually("upgrade failure", func() bool { return agentState().UpgradeError != "" })
 }

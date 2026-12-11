@@ -441,6 +441,20 @@ func (s *Service) SampleNodeMetrics(ctx context.Context, id int64) error {
 		s.noteUnreachable(ctx, node)
 		return fmt.Errorf("connect to %s: %w", node.Name, err)
 	}
+	// An agent already reports this machine's readings, so all that is left
+	// to prove is that SSH still works, and the cheapest command proves it.
+	live, err := s.agentReporting(ctx, node.ID)
+	if err != nil {
+		return err
+	}
+	if live {
+		if _, err := sshx.Run(ctx, client.Client, "true"); err != nil {
+			s.noteUnreachable(ctx, node)
+			return fmt.Errorf("check %s: %w", node.Name, err)
+		}
+		s.noteReachable(ctx, node)
+		return nil
+	}
 	// A connection is not an answer. A machine starved of memory can keep a
 	// pooled connection open while every command on it fails, and counting
 	// that as reachable is how such a node kept flipping back to online.

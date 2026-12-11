@@ -286,14 +286,17 @@ func (s *Service) runAudit(ctx context.Context, node *model.Node, cmd string) (s
 // and every config file each loads, in the order sing-box loads them.
 //
 // Processes are found by /proc/*/comm rather than pgrep: busybox's pgrep -x
-// matches nothing on some Alpine machines.
+// matches nothing on some Alpine machines. The name is read with the read
+// builtin: this loop visits every process on the machine every few seconds,
+// and a $(cat) per process was most of the CPU the panel cost a small node.
 const discoverScript = `echo "$M DISC"
 cfgfile() { p=$2; case "$p" in /*) ;; *) p="$cwd/$p";; esac
 if [ -f "$p" ]; then echo "$M CFG $1 $p"; head -c ` + "%d" + ` "$p" 2>/dev/null; echo; echo "$M CFGEND"; else echo "$M CFGMISS $p"; fi; }
 cfgdir() { d=$1; case "$d" in /*) ;; *) d="$cwd/$d";; esac
 echo "$M CFGDIR $d"; for p in "$d"/*.json; do [ -f "$p" ] && cfgfile d "$p"; done; }
 for proc in /proc/[0-9]*; do
-[ "$(cat "$proc/comm" 2>/dev/null)" = sing-box ] && [ -r "$proc/cmdline" ] || continue
+comm=; { read -r comm < "$proc/comm"; } 2>/dev/null
+[ "$comm" = sing-box ] && [ -r "$proc/cmdline" ] || continue
 cwd=$(readlink "$proc/cwd" 2>/dev/null)
 echo "$M PROC ${proc#/proc/}"
 echo "$M CWD $cwd"

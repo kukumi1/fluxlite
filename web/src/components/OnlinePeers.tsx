@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
 import type { EntryState, OnlinePeer } from "../api";
 import { describeAge } from "../lib/format";
-import { clientCount } from "../lib/online-ips";
+import { clientCount, useNow } from "../lib/online-ips";
 import { Banner, Modal } from "./Modal";
 import "./online-peers.css";
 
@@ -43,16 +42,6 @@ export function OnlineChip({ peers, state, bare = false, onOpen }: ChipProps) {
       {blind ? "看不到" : pending ? (bare ? "…" : "在线 …") : bare ? <><b>{count}</b> 个</> : <>在线 <b>{count}</b></>}
     </button>
   );
-}
-
-/** 每隔几秒刷新一次「几秒前」。 */
-function useNow(everyMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), everyMs);
-    return () => window.clearInterval(timer);
-  }, [everyMs]);
-  return now;
 }
 
 interface DialogProps {

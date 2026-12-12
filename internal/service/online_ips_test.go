@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,7 @@ func TestOnlineIPsJoinTheEntryToTheLandingNode(t *testing.T) {
 	jp := onlineNode(t, st, "jp", "192.0.2.4")
 	viaHK := createRoute(t, st, "cd-hk-tw", "192.0.2.3:20001", 10071, hk)
 	viaJP := createRoute(t, st, "sh-jp-tw", "192.0.2.3:20002", 10072, jp)
+	createRoute(t, st, "hk-xui", "198.51.100.9:443", 10073, hk)
 	now := time.Now()
 	first := &model.SingBoxUser{NodeID: tw.ID, Name: "甲", Protocol: model.SingBoxSS2022, Port: 20001, Source: model.SingBoxManaged, Enabled: true, PeriodStartedAt: now, PeriodEndsAt: now.Add(time.Hour), PeriodDays: 30}
 	second := &model.SingBoxUser{NodeID: tw.ID, Name: "乙", Protocol: model.SingBoxSS2022, Port: 20002, Source: model.SingBoxManaged, Enabled: true, PeriodStartedAt: now, PeriodEndsAt: now.Add(time.Hour), PeriodDays: 30}
@@ -138,7 +140,7 @@ func TestOnlineIPsJoinTheEntryToTheLandingNode(t *testing.T) {
 		}
 	}
 
-	connectAgent(t, st, svc, hk, map[int][]string{10071: {"125.69.1.69"}}, false)
+	connectAgent(t, st, svc, hk, map[int][]string{10071: {"125.69.1.69"}, 10073: {"125.69.1.69"}}, false)
 	connectAgent(t, st, svc, jp, map[int][]string{10072: {"117.136.0.1"}}, false)
 	if err := svc.CollectOnlinePeers(ctx); err != nil {
 		t.Fatal(err)
@@ -176,6 +178,36 @@ func TestOnlineIPsJoinTheEntryToTheLandingNode(t *testing.T) {
 	other := view.SingBox[second.ID]
 	if len(other) != 1 || other[0].IP != "117.136.0.1" || other[0].Via != "sh-jp-tw" {
 		t.Fatalf("乙's node must only show 乙's route: %+v", other)
+	}
+
+	// 汇总表：一个 IP 一行。经链路到节点的那次只算节点一次，链路落地不是节点的
+	// （hk-xui 落到别人的 x-ui）单独列出；中转机不是客户端，不出现。
+	clients := map[string]OnlineClient{}
+	for _, c := range view.Clients {
+		clients[c.IP] = c
+	}
+	if len(clients) != 3 {
+		t.Fatalf("clients = %+v", view.Clients)
+	}
+	uses := func(ip string) []string {
+		var out []string
+		for _, u := range clients[ip].Uses {
+			out = append(out, u.Machine+"/"+u.Node+"/"+u.Route)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := uses("125.69.1.69"); !slices.Equal(got, []string{"//hk-xui", "tw/甲/cd-hk-tw"}) {
+		t.Fatalf("成都 uses = %v", got)
+	}
+	if got := uses("61.139.2.69"); !slices.Equal(got, []string{"tw/甲/"}) {
+		t.Fatalf("direct client uses = %v", got)
+	}
+	if got := uses("117.136.0.1"); !slices.Equal(got, []string{"tw/乙/sh-jp-tw"}) {
+		t.Fatalf("乙 uses = %v", got)
+	}
+	if len(view.Blind) != 0 {
+		t.Fatalf("every entry answered, blind = %+v", view.Blind)
 	}
 }
 
@@ -216,6 +248,13 @@ func TestOnlineIPsSayWhyAnEntryIsNotVisible(t *testing.T) {
 	}
 	if _, ok := view.Routes[stopped.ID]; ok {
 		t.Fatal("a stopped route has nobody to show")
+	}
+	blind := map[string]string{}
+	for _, b := range view.Blind {
+		blind[b.Name] = b.State
+	}
+	if len(blind) != 2 || blind["no-agent"] != EntryNoAgent || blind["outdated"] != EntryOutdated {
+		t.Fatalf("blind = %+v", view.Blind)
 	}
 }
 

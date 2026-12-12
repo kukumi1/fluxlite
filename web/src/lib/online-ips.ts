@@ -34,6 +34,16 @@ export function useOnlineIPs(): OnlineIPs | null {
   return data;
 }
 
+/** 每隔几秒刷新一次，用来更新「几秒前」。 */
+export function useNow(everyMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), everyMs);
+    return () => window.clearInterval(timer);
+  }, [everyMs]);
+  return now;
+}
+
 /** 客户端（不含自己的中转机）的不同 IP 数。同一个 IP 直连和经链路各出现一次，只算一个。 */
 export function clientCount(peers: OnlinePeer[]): number {
   return new Set(peers.filter((p) => !p.machine).map((p) => p.ip)).size;

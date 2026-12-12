@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Globe, Network, Pause, Play, Radar, Server, type LucideIcon } from "lucide-react";
 import { api, ApiError, type TrafficAuditPage, type TrafficAuditRecord } from "../api";
 import { Banner } from "../components/Modal";
@@ -7,6 +7,9 @@ import { Flag } from "../components/Flag";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
 import { useLiveEvents } from "../lib/live-events";
+import { useOnlineIPs } from "../lib/online-ips";
+import { readPreference, writePreference } from "../lib/preferences";
+import { OnlineClients } from "./OnlineClients";
 import { regionOf, TONE_CYCLE } from "../lib/region";
 import "./management-redesign.css";
 
@@ -47,7 +50,31 @@ function SummaryFigure({ icon: Icon, tone, label, value, note }: { icon: LucideI
   );
 }
 
+type AuditTab = "feed" | "online";
+const TAB_KEY = "fluxlite-audit-tab";
+
+/** 流量审计分两栏：访问记录看节点访问了什么，在线 IP 看此刻是谁在连。 */
 export function TrafficAudit() {
+  const [tab, setTab] = useState<AuditTab>(() => (readPreference(TAB_KEY) === "online" ? "online" : "feed"));
+  const online = useOnlineIPs();
+  const choose = (next: AuditTab) => {
+    setTab(next);
+    writePreference(TAB_KEY, next);
+  };
+  const switcher = (
+    <div className="segmented labels" role="group" aria-label="审计内容">
+      <button className={tab === "feed" ? "active" : ""} aria-pressed={tab === "feed"} onClick={() => choose("feed")}>
+        访问记录
+      </button>
+      <button className={tab === "online" ? "active" : ""} aria-pressed={tab === "online"} onClick={() => choose("online")}>
+        在线 IP{online && <span className="segmented-count">{online.clients.length}</span>}
+      </button>
+    </div>
+  );
+  return tab === "online" ? <OnlineClients online={online} switcher={switcher} /> : <AuditFeed switcher={switcher} />;
+}
+
+function AuditFeed({ switcher }: { switcher: ReactNode }) {
   const [page, setPage] = useState(1);
   const [machine, setMachine] = useState("");
   const [query, setQuery] = useState("");
@@ -119,6 +146,7 @@ export function TrafficAudit() {
     <div className="management-page audit-management">
       <PageHeader
         title="流量审计"
+        titleAside={switcher}
         desc={`每台机器上的每个节点访问了什么。只保留最近 ${data?.capacity ?? 1000} 条，面板重启后从头开始。`}
         actions={
           <>

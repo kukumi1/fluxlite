@@ -390,6 +390,37 @@ type OnlineIPs struct {
 	// SingBox holds, per sing-box node, the clients that connected to it
 	// directly and those that reached it through a route.
 	SingBox map[int64][]OnlinePeer `json:"singbox"`
+	// Clients is the same view turned around: one row per client address
+	// with everything it is using, for reading the whole panel at once.
+	Clients []OnlineClient `json:"clients"`
+	// Blind lists the routes whose entry cannot say who is connected, so a
+	// short client list is not mistaken for a complete one.
+	Blind []BlindRoute `json:"blind"`
+}
+
+// OnlineClient is one client address and what it is connected to.
+type OnlineClient struct {
+	IP       string    `json:"ip"`
+	LastSeen time.Time `json:"last_seen"`
+	ipgeo.Location
+	Uses []OnlineUse `json:"uses"`
+}
+
+// OnlineUse is one thing a client is connected to: a sing-box node, reached
+// directly or through Route, or a route whose landing is not a node the
+// panel manages.
+type OnlineUse struct {
+	Node string `json:"node,omitempty"`
+	// Machine is the machine the node runs on.
+	Machine  string    `json:"machine,omitempty"`
+	Route    string    `json:"route,omitempty"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// BlindRoute is a route whose entry machine could not be asked.
+type BlindRoute struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
 }
 
 // OnlineIPs returns the addresses connected within OnlineWindow, per route
@@ -435,7 +466,9 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 		WindowSec: int(OnlineWindow / time.Second),
 		Routes:    map[int64]*RouteOnline{},
 		SingBox:   map[int64][]OnlinePeer{},
+		Blind:     []BlindRoute{},
 	}
+	clients := onlineClients{}
 	landings := map[endpoint][]*model.Route{}
 	for _, r := range routes {
 		if !r.Enabled || len(r.Hops) == 0 {
@@ -444,6 +477,12 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 		ro := &RouteOnline{State: cmp.Or(snap.states[r.ID], EntryPending), Peers: peersOf(snap.entry[r.ID], "", []OnlinePeer{})}
 		sortPeers(ro.Peers)
 		out.Routes[r.ID] = ro
+		for _, p := range ro.Peers {
+			clients.add(p, OnlineUse{Route: r.Name})
+		}
+		if ro.State != EntryWatched && ro.State != EntryPending {
+			out.Blind = append(out.Blind, BlindRoute{Name: r.Name, State: ro.State})
+		}
 		if ep, ok := s.landing(ctx, r, byID, machines); ok {
 			landings[ep] = append(landings[ep], r)
 		}
@@ -458,8 +497,72 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 			sortPeers(peers)
 			out.SingBox[u.ID] = peers
 		}
+		var machine string
+		if n := byID[u.NodeID]; n != nil {
+			machine = n.Name
+		}
+		for _, p := range peers {
+			clients.add(p, OnlineUse{Node: u.Name, Machine: machine, Route: p.Via})
+		}
 	}
+	out.Clients = clients.list()
 	return out, nil
+}
+
+// onlineClients gathers the uses of each client address. The panel's own
+// machines are hops, not clients, and are left out.
+type onlineClients map[string]*OnlineClient
+
+func (c onlineClients) add(p OnlinePeer, use OnlineUse) {
+	if p.Machine != "" {
+		return
+	}
+	client := c[p.IP]
+	if client == nil {
+		client = &OnlineClient{IP: p.IP, Location: p.Location}
+		c[p.IP] = client
+	}
+	if p.LastSeen.After(client.LastSeen) {
+		client.LastSeen = p.LastSeen
+	}
+	use.LastSeen = p.LastSeen
+	client.Uses = append(client.Uses, use)
+}
+
+// list orders the clients by when they were last seen. A client seen at a
+// route's entry and again on the node that route lands on is one use, named
+// by the node; the route alone stays only where it lands somewhere else.
+func (c onlineClients) list() []OnlineClient {
+	out := make([]OnlineClient, 0, len(c))
+	for _, client := range c {
+		reached := map[string]bool{}
+		for _, u := range client.Uses {
+			if u.Node != "" && u.Route != "" {
+				reached[u.Route] = true
+			}
+		}
+		uses := client.Uses[:0]
+		for _, u := range client.Uses {
+			if u.Node != "" || !reached[u.Route] {
+				uses = append(uses, u)
+			}
+		}
+		slices.SortFunc(uses, func(a, b OnlineUse) int {
+			if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+				return c
+			}
+			return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Route, b.Route))
+		})
+		client.Uses = uses
+		out = append(out, *client)
+	}
+	slices.SortFunc(out, func(a, b OnlineClient) int {
+		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.IP, b.IP)
+	})
+	return out
 }
 
 // sortPeers puts the most recently seen first.

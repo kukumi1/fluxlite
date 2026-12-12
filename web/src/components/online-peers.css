@@ -65,3 +65,34 @@
 @media (prefers-reduced-motion: reduce) {
   .online-chip.is-live > i::after { animation: none; }
 }
+
+/* The audit page's board: one row per client, what it uses as chips. */
+.segmented-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: color-mix(in oklch, currentColor 14%, transparent); font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.online-board { display: flex; flex-direction: column; border-radius: var(--card-radius); background: var(--card); padding: 6px 22px; }
+.online-board-row {
+  display: grid; grid-template-columns: minmax(180px, 0.9fr) minmax(0, 2fr) 72px; align-items: center; gap: 18px;
+  padding: 13px 0; border-bottom: 1px solid var(--border);
+}
+.online-board-row:last-child { border-bottom: 0; }
+.online-board-who { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.online-board-who .online-where { font-size: 12.5px; }
+.online-board-row .online-age { grid-column: auto; grid-row: auto; }
+.online-board-row.is-fresh .online-age { color: var(--signal-ink); }
+.online-board-uses { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.online-use {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 10px 3px 6px; border: 1px solid var(--border); border-radius: 999px;
+  background: color-mix(in oklch, var(--muted) 60%, var(--card)); font-size: 12.5px; white-space: nowrap;
+}
+.online-use b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.online-use small { color: var(--muted-foreground); font-size: 11.5px; }
+.online-use .chip-flag { width: 14px; height: 14px; margin-left: 0; flex: none; }
+.online-use.route-only { padding-left: 9px; color: var(--muted-foreground); border-style: dashed; }
+.online-management > .online-foot { margin-top: 4px; }
+
+@media (max-width: 720px) {
+  .online-board { padding: 4px 16px; }
+  .online-board-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .online-board-uses { grid-column: 1 / 3; grid-row: 2; }
+}

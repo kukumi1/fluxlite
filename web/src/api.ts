@@ -362,11 +362,38 @@ export interface RouteOnline {
   peers: OnlinePeer[];
 }
 
+/** 客户端用着的一样东西：一个节点（直连或经某条链路），或落地不在面板里的一条链路。 */
+export interface OnlineUse {
+  node?: string;
+  /** 节点所在的机器。 */
+  machine?: string;
+  route?: string;
+  last_seen: string;
+}
+
+/** 一个客户端 IP 和它正在用的全部节点、链路。 */
+export interface OnlineClient {
+  ip: string;
+  last_seen: string;
+  region?: string;
+  isp?: string;
+  uses: OnlineUse[];
+}
+
+export interface BlindRoute {
+  name: string;
+  state: EntryState;
+}
+
 export interface OnlineIPs {
   window_sec: number;
   routes: Record<string, RouteOnline>;
   /** 按 sing-box 节点 ID；没人在线的节点不出现。 */
   singbox: Record<string, OnlinePeer[]>;
+  /** 同一份数据按客户端汇总，最近活跃的在前。 */
+  clients: OnlineClient[];
+  /** 入口看不到谁在连的链路。 */
+  blind: BlindRoute[];
 }
 
 export interface TrafficAuditPage {

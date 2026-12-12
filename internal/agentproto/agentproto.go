@@ -45,6 +45,7 @@ const (
 	CommandUpgrade = "upgrade"
 	CommandAudit   = "audit"
 	CommandProbe   = "probe"
+	CommandPeers   = "peers"
 )
 
 // Result errors with a fixed meaning. ErrUnsupported answers a command the
@@ -89,6 +90,7 @@ type Command struct {
 	Upgrade *Upgrade      `json:"upgrade,omitempty"`
 	Audit   *AuditRequest `json:"audit,omitempty"`
 	Probe   *ProbeRequest `json:"probe,omitempty"`
+	Peers   *PeersRequest `json:"peers,omitempty"`
 }
 
 // Upgrade tells the agent to replace itself with the panel's build. The agent
@@ -106,6 +108,7 @@ type Result struct {
 	Error string       `json:"error,omitempty"`
 	Audit *AuditReport `json:"audit,omitempty"`
 	Probe *ProbeResult `json:"probe,omitempty"`
+	Peers *PeersReport `json:"peers,omitempty"`
 }
 
 // ProbeRequest times a TCP connect from the node, as the panel's SSH probe
@@ -122,6 +125,18 @@ type ProbeRequest struct {
 type ProbeResult struct {
 	OK        bool `json:"ok"`
 	LatencyMS int  `json:"latency_ms,omitempty"`
+}
+
+// PeersRequest asks which remote addresses hold established TCP connections
+// to the node's listed ports: who is connected to the routes entering there.
+type PeersRequest struct {
+	Ports []int `json:"ports"`
+}
+
+// PeersReport answers a PeersRequest with each port's distinct remote
+// addresses. A port nobody is connected to is absent.
+type PeersReport struct {
+	Ports map[int][]string `json:"ports,omitempty"`
 }
 
 // AuditRequest is one round of the traffic audit on a node: find the sing-box

@@ -176,6 +176,7 @@
 .routes-management .route-head .sort-handle { margin-left: -6px; }
 .routes-management .route-name { margin: 0; min-width: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .routes-management .route-head .tag { font-family: var(--font-mono); font-size: 11px; }
+.routes-management .route-head .online-chip { margin-left: auto; }
 .routes-management .route-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); }
 .routes-management .route-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
 .routes-management .route-dot.down { background: var(--err); box-shadow: 0 0 0 3px color-mix(in srgb, var(--err) 18%, transparent); }
@@ -1243,6 +1244,7 @@
 .sb-lanes .lane-head,
 .sb-lanes .sb-lane { grid-template-columns: minmax(200px, 1.5fr) 82px minmax(150px, 1.2fr) 104px minmax(90px, 0.7fr) 52px var(--lane-actions); }
 .sb-lanes .sb-lane { display: grid; align-items: center; gap: 16px; padding: 12px 14px 12px 22px; }
+.sb-lane-status { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .sb-lanes .sb-lane.is-off { opacity: 0.72; }
 .sb-lanes .lane-row::before { background: var(--tone, var(--border)); }
 .sb-lane-ident { display: flex; align-items: center; gap: 10px; min-width: 0; }

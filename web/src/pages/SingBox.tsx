@@ -9,6 +9,8 @@ import { PageHeader } from "../components/PageHeader";
 import { useLayoutView, ViewSwitch } from "../components/ViewSwitch";
 import { Banner, Modal } from "../components/Modal";
 import { useConfirm } from "../components/ConfirmDialog";
+import { OnlineChip, OnlinePeersDialog } from "../components/OnlinePeers";
+import { useOnlineIPs } from "../lib/online-ips";
 import "./management-redesign.css";
 import { formatBytes } from "../lib/format";
 import { regionOf, toneOf } from "../lib/region";
@@ -149,6 +151,8 @@ export function SingBox() {
   const [externalOpen, setExternalOpen] = useState(false);
   const [scanNodeID, setScanNodeID] = useState(0);
   const [view, chooseView] = useLayoutView("fluxlite-singbox-view", "card");
+  const online = useOnlineIPs();
+  const [onlineFor, setOnlineFor] = useState<SingBoxUser | null>(null);
 
   async function load(selectDefaultNode = true) {
     try {
@@ -365,6 +369,11 @@ export function SingBox() {
     );
   }
 
+  function onlineChipOf(user: SingBoxUser, bare = false) {
+    if (!online) return null;
+    return <OnlineChip peers={online.singbox[user.id] ?? []} bare={bare} onOpen={() => setOnlineFor(user)} />;
+  }
+
   function usageBlock(user: SingBoxUser) {
     const { used, total, pct, barTone, periodLeft } = usageOf(user);
     return (
@@ -401,9 +410,10 @@ export function SingBox() {
         {usageBlock(user)}
 
         {compact ? (
-          <p className="sb-card-facts"><ExpiryChip value={user.expires_at} /><span>{rateLabel(user)}</span>{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>限速未生效</span>}</p>
+          <p className="sb-card-facts">{onlineChipOf(user)}<ExpiryChip value={user.expires_at} /><span>{rateLabel(user)}</span>{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>限速未生效</span>}</p>
         ) : (
           <dl className="leader-rows">
+            {online && <div><dt>在线 IP</dt><dd>{onlineChipOf(user, true)}</dd></div>}
             <div><dt>到期</dt><dd><ExpiryChip value={user.expires_at} /></dd></div>
             <div><dt>限速</dt><dd>{rateLabel(user)}{user.rate_limit_error && <span className="tag err" title={user.rate_limit_error}>未生效</span>}</dd></div>
           </dl>
@@ -422,7 +432,7 @@ export function SingBox() {
           <ProtocolBadge protocol={user.protocol} />
           <div className="sb-card-title"><h3>{user.name}</h3><WhereLine user={user} /></div>
         </div>
-        <div className="sb-lane-status"><span className={`pill ${statusTone(user)}`}><i />{statusLabel(user)}</span></div>
+        <div className="sb-lane-status"><span className={`pill ${statusTone(user)}`}><i />{statusLabel(user)}</span>{onlineChipOf(user)}</div>
         <div className="sb-lane-usage" title={`本周期 ${formatDateTime(user.period_started_at)} 起，${formatDateTime(user.period_ends_at)} 结束`}>
           <div className="sb-lane-figure">
             <b>{formatBytes(used)}</b>
@@ -536,6 +546,7 @@ export function SingBox() {
                 <div className="sb-external-row" key={user.id}>
                   <ProtocolBadge protocol={user.protocol} />
                   <div className="sb-card-title"><h3>{user.name}</h3><WhereLine user={user} /></div>
+                  {onlineChipOf(user)}
                   <button className="btn sm" disabled={busy} onClick={() => openQuotaDialog(user, true)}>接管</button>
                   <button className="btn sm ghost icon-action danger" aria-label="移除记录" title="只从面板移除记录，不删除远程配置" disabled={busy} onClick={() => void removeUser(user)}><Trash2 size={15} /></button>
                 </div>
@@ -544,6 +555,16 @@ export function SingBox() {
           ) : <p className="sb-empty">暂无外部节点，选一台机器扫描看看。</p>}
         </>}
       </section>
+
+      {onlineFor && online && (
+        <OnlinePeersDialog
+          title={`在线 IP · ${onlineFor.name}`}
+          peers={online.singbox[onlineFor.id] ?? []}
+          windowSec={online.window_sec}
+          source="直接连这个节点的地址来自它的 sing-box 日志；标着「经 某链路」的来自那条链路的入口机，只看得到 TCP。"
+          onClose={() => setOnlineFor(null)}
+        />
+      )}
 
       {creating && (
         <CreateNodeDialog

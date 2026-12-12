@@ -29,6 +29,8 @@ import { PageHeader } from "../components/PageHeader";
 import { Drawer } from "../components/Drawer";
 import { ChoiceGroup, DrawerActions, FormBlock, SwitchField } from "../components/DrawerForm";
 import { useLayoutView, ViewSwitch } from "../components/ViewSwitch";
+import { OnlineChip, OnlinePeersDialog } from "../components/OnlinePeers";
+import { useOnlineIPs } from "../lib/online-ips";
 import "./management-redesign.css";
 import { regionOf, toneOf } from "../lib/region";
 import { ageOf, describeAge, formatBytes, staleAfterMs } from "../lib/format";
@@ -228,6 +230,8 @@ export function Routes() {
   const [traffic, setTraffic] = useState<Record<string, Traffic>>({});
   const [quotas, setQuotas] = useState<QuotaState[]>([]);
   const [trafficFor, setTrafficFor] = useState<Route | null>(null);
+  const [onlineFor, setOnlineFor] = useState<Route | null>(null);
+  const online = useOnlineIPs();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [warning, setWarning] = useState("");
@@ -509,6 +513,13 @@ export function Routes() {
     );
   }
 
+  // 停用的链路没人能连，不显示在线。
+  function onlineChipOf(route: Route) {
+    const entry = online?.routes[route.id];
+    if (!entry) return null;
+    return <OnlineChip peers={entry.peers} state={entry.state} onOpen={() => setOnlineFor(route)} />;
+  }
+
   // 汇总只统计当前这一族的链路。把两族加在一起，数字既不对应你正在看的列表，
   // 也不对应任何一条真实账单。
   const familyRoutes = routes.filter((r) => (family === "v6" ? r.listen_ipv6 : !r.listen_ipv6));
@@ -622,6 +633,7 @@ export function Routes() {
                       <span className="lane-sub">
                         {route.protocol}
                         {!route.enabled && <span className="tag">已停用</span>}
+                        {onlineChipOf(route)}
                       </span>
                       <div className="lane-traffic">
                         {trafficOf(route)}
@@ -651,6 +663,7 @@ export function Routes() {
                       {route.name}
                     </h2>
                     <span className="tag">{route.protocol}</span>
+                    {onlineChipOf(route)}
                   </div>
 
                   {chainOf(route)}
@@ -727,6 +740,17 @@ export function Routes() {
 
       {trafficFor && (
         <TrafficDialog route={trafficFor} onClose={() => setTrafficFor(null)} />
+      )}
+
+      {onlineFor && online && (
+        <OnlinePeersDialog
+          title={`在线 IP · ${onlineFor.name}`}
+          peers={online.routes[onlineFor.id]?.peers ?? []}
+          state={online.routes[onlineFor.id]?.state}
+          windowSec={online.window_sec}
+          source="这些是入口机 agent 读到的 TCP 连接，走 UDP 的客户端看不到。同一条链路上的多个人只能看到各自的 IP，分不出谁是谁。"
+          onClose={() => setOnlineFor(null)}
+        />
       )}
 
       {verifyReport && (

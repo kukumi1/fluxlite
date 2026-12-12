@@ -19,6 +19,7 @@ import (
 	"github.com/kukumi1/fluxlite/internal/applier"
 	"github.com/kukumi1/fluxlite/internal/auth"
 	"github.com/kukumi1/fluxlite/internal/cryptox"
+	"github.com/kukumi1/fluxlite/internal/ipgeo"
 	"github.com/kukumi1/fluxlite/internal/service"
 	"github.com/kukumi1/fluxlite/internal/sshx"
 	"github.com/kukumi1/fluxlite/internal/store"
@@ -100,6 +101,12 @@ func run() error {
 	vf := verifier.New(pool)
 	svc := service.New(st, sealer, pool, ap, vf, realmSource, logger)
 	svc.EnableAgents(version)
+	geo := ipgeo.New(filepath.Join(*dataDir, "ipgeo"))
+	if err := geo.Load(); err != nil {
+		logger.Warn("open address location databases", "error", err)
+	}
+	defer geo.Close()
+	svc.UseIPGeo(geo)
 	authSvc := auth.New(st)
 
 	static, err := web.Handler()

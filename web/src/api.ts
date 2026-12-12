@@ -343,6 +343,32 @@ export interface TrafficAuditRecord {
   count: number;
 }
 
+/** 最近几分钟连过来的一个地址。machine 有值说明是自己的中转机，不是客户端。 */
+export interface OnlinePeer {
+  ip: string;
+  last_seen: string;
+  region?: string;
+  isp?: string;
+  machine?: string;
+  /** 经哪条链路来的；空表示直接连到这个节点。 */
+  via?: string;
+}
+
+/** 面板能不能看到链路入口上是谁在连。 */
+export type EntryState = "pending" | "ok" | "no_agent" | "outdated" | "failed";
+
+export interface RouteOnline {
+  state: EntryState;
+  peers: OnlinePeer[];
+}
+
+export interface OnlineIPs {
+  window_sec: number;
+  routes: Record<string, RouteOnline>;
+  /** 按 sing-box 节点 ID；没人在线的节点不出现。 */
+  singbox: Record<string, OnlinePeer[]>;
+}
+
 export interface TrafficAuditPage {
   items: TrafficAuditRecord[] | null;
   page: number;
@@ -565,6 +591,7 @@ export const api = {
   exportSingBoxUser: (id: number, family?: "ipv4" | "ipv6") => request<{ protocol: SingBoxProtocol; name: string; port: number; config: unknown; link: string; qr_data_url?: string; qr_error?: string; warnings?: string[]; address_family?: "ipv4" | "ipv6"; available_families?: string[] }>(`/singbox/users/${id}/export${family ? `?address_family=${family}` : ""}`),
   deleteSingBoxUser: (id: number) => request<{ ok: boolean }>(`/singbox/users/${id}`, { method: "DELETE" }),
   audit: (limit = 100) => request<AuditEntry[] | null>(`/audit?limit=${limit}`),
+  onlineIPs: () => request<OnlineIPs>("/online-ips"),
   trafficAudit: (page: number, filter: { machine: string; q: string; until: number }) =>
     request<TrafficAuditPage>(
       `/traffic-audit?${new URLSearchParams({ page: String(page), machine: filter.machine, q: filter.q, until: String(filter.until) }).toString()}`,

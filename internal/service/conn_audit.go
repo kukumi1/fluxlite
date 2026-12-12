@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"path"
 	"regexp"
 	"slices"
@@ -116,6 +117,8 @@ type connAudit struct {
 	// recorded counts records put on the list, new or merged, so a round
 	// can tell whether the open pages have anything to refresh.
 	recorded uint64
+	// seen collects this round's clients for the online view.
+	seen []directSighting
 }
 
 func newConnAudit() *connAudit {
@@ -191,10 +194,14 @@ func (s *Service) CollectConnAudit(ctx context.Context) error {
 		}
 	}
 	changed := a.recorded != before
+	seen := a.seen
+	a.seen = nil
 	a.mu.Unlock()
 	if changed {
 		s.events.publishAudit()
 	}
+	s.online.sawDirect(seen, now)
+	s.publishOnlineChanges()
 
 	for _, f := range fixes {
 		if err := s.raiseLogLevel(ctx, f); err != nil {
@@ -645,6 +652,7 @@ func (a *connAudit) apply(node *model.Node, out *auditOutput, managed map[int64]
 			conns = readFile(src, out.files[id])
 		}
 		for _, conn := range conns {
+			a.noteClient(node, src, conn)
 			if !isUDPOverTCP(conn.To) {
 				a.ring.Add(nodeRecord(node, src, conn))
 				a.recorded++
@@ -707,6 +715,21 @@ func (a *connAudit) rediscover(node *model.Node, m *machineAudit, procs []*procR
 	}
 	m.sources = sources
 	return fixes
+}
+
+// noteClient keeps the address a connection came from for the online view,
+// under the node's port. A connection relayed by a route arrives from the
+// route's last hop; the view tells those apart by address.
+func (a *connAudit) noteClient(node *model.Node, src *logSource, conn audit.Conn) {
+	n := src.lookup(conn.InboundType, conn.Inbound)
+	if n == nil || conn.From == "" {
+		return
+	}
+	from, err := netip.ParseAddrPort(conn.From)
+	if err != nil {
+		return
+	}
+	a.seen = append(a.seen, directSighting{at: endpoint{node: node.ID, port: n.port}, addr: from.Addr().Unmap()})
 }
 
 // isUDPOverTCP reports sing-box's UDP-over-TCP placeholder destinations. A

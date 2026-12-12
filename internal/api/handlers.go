@@ -546,6 +546,17 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, metrics)
 }
 
+// handleOnlineIPs lists the addresses recently connected to each route entry
+// and sing-box node.
+func (s *Server) handleOnlineIPs(w http.ResponseWriter, r *http.Request) {
+	online, err := s.svc.OnlineIPs(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, online)
+}
+
 // handleQuotas reports period usage for every capped route.
 func (s *Server) handleQuotas(w http.ResponseWriter, r *http.Request) {
 	states, err := s.svc.QuotaStates(r.Context())

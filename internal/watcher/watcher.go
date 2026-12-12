@@ -85,7 +85,7 @@ func New(cfg Config) *Watcher {
 // sample interval promises.
 func (w *Watcher) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(8)
+	wg.Add(10)
 
 	go func() {
 		defer wg.Done()
@@ -118,6 +118,14 @@ func (w *Watcher) Run(ctx context.Context) {
 	go func() {
 		defer wg.Done()
 		w.loop(ctx, service.AgentFlushInterval, w.flushAgentReadings, false)
+	}()
+	go func() {
+		defer wg.Done()
+		w.loop(ctx, onlinePeersInterval, w.collectOnlinePeers, true)
+	}()
+	go func() {
+		defer wg.Done()
+		w.loop(ctx, ipGeoRefreshInterval, w.refreshIPGeo, true)
 	}()
 
 	wg.Wait()
@@ -188,6 +196,28 @@ func (w *Watcher) flushAgentReadings(ctx context.Context) {
 // traffic audit. Each read only fetches what was appended since the last one,
 // so a short interval costs one small SSH command per machine.
 const connAuditInterval = 3 * time.Second
+
+// onlinePeersInterval is how often route entries are asked who is
+// connected. An answer is two kernel tables read by the agent, and a
+// connection shorter than this may be missed, which the online window makes
+// up for: a client stays listed for minutes after it was last seen.
+const onlinePeersInterval = 5 * time.Second
+
+func (w *Watcher) collectOnlinePeers(ctx context.Context) {
+	if err := w.svc.CollectOnlinePeers(ctx); err != nil {
+		w.log.Warn("collect online addresses", "error", err)
+	}
+}
+
+// ipGeoRefreshInterval is how often the address databases are checked for
+// an update. They change a few times a month.
+const ipGeoRefreshInterval = 24 * time.Hour
+
+func (w *Watcher) refreshIPGeo(ctx context.Context) {
+	if err := w.svc.RefreshIPGeo(ctx); err != nil {
+		w.log.Warn("refresh address location databases", "error", err)
+	}
+}
 
 func (w *Watcher) collectConnAudit(ctx context.Context) {
 	if err := w.svc.CollectConnAudit(ctx); err != nil {

@@ -1,13 +1,14 @@
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { isTelegramMode, type NodeMetrics } from "../api";
 
-// 后台把 agent 的新读数和流量审计的变化经 /api/events 推过来。整站共用一条
+// 后台把 agent 的新读数、流量审计和在线 IP 的变化经 /api/events 推过来。整站共用一条
 // 连接：有页面订阅就开着，最后一个订阅的页面离开就关掉。断线由 EventSource
 // 自己重连；页面各自保留一个慢速轮询，推送暂时不通只是没那么及时。
 
 export interface LiveHandlers {
   metrics?: (readings: Record<string, NodeMetrics>) => void;
   audit?: () => void;
+  online?: () => void;
 }
 
 const subscribers = new Set<LiveHandlers>();
@@ -36,6 +37,7 @@ function open() {
     subscribers.forEach((s) => s.metrics?.(readings));
   });
   es.addEventListener("audit", () => subscribers.forEach((s) => s.audit?.()));
+  es.addEventListener("online", () => subscribers.forEach((s) => s.online?.()));
   es.addEventListener("expired", () => {
     es.close();
     if (source === es) source = null;
@@ -60,11 +62,12 @@ function subscribeConnection(notify: () => void) {
 export function useLiveEvents(handlers: LiveHandlers): boolean {
   const onMetrics = useEffectEvent((readings: Record<string, NodeMetrics>) => handlers.metrics?.(readings));
   const onAudit = useEffectEvent(() => handlers.audit?.());
+  const onOnline = useEffectEvent(() => handlers.online?.());
 
   useEffect(() => {
     // Telegram 小程序靠请求头鉴权，EventSource 带不了请求头，只能走轮询。
     if (typeof EventSource === "undefined" || isTelegramMode()) return;
-    const entry: LiveHandlers = { metrics: onMetrics, audit: onAudit };
+    const entry: LiveHandlers = { metrics: onMetrics, audit: onAudit, online: onOnline };
     subscribers.add(entry);
     if (!source) open();
     return () => {

@@ -18,9 +18,9 @@ const (
 
 // handleEvents streams what changed to an open page as server-sent events:
 // "metrics" carries agents' new readings keyed by node, "audit" says the
-// traffic audit list changed, and "expired" ends a stream whose session was
-// revoked. Pages keep a slow poll as well, so a stream that cannot be held
-// open only makes them less prompt.
+// traffic audit list changed, "online" that the online addresses did, and
+// "expired" ends a stream whose session was revoked. Pages keep a slow poll
+// as well, so a stream that cannot be held open only makes them less prompt.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// A stream outlives any session check made when it opened, so it is
 	// checked again on every heartbeat, which needs the cookie. The Telegram
@@ -95,6 +95,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if batch.Audit && send("audit", struct{}{}) != nil {
+				return
+			}
+			if batch.Online && send("online", struct{}{}) != nil {
 				return
 			}
 		}

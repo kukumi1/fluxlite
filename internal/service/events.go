@@ -25,6 +25,9 @@ type LiveBatch struct {
 	Metrics map[int64]*model.NodeMetrics
 	// Audit is set when the traffic audit list gained or updated records.
 	Audit bool
+	// Online is set when an address came online or went, or a route's
+	// entry became visible or stopped being.
+	Online bool
 }
 
 // EventSubscription is one open page's feed.
@@ -98,4 +101,8 @@ func (h *liveEvents) publishMetrics(m *model.NodeMetrics) {
 
 func (h *liveEvents) publishAudit() {
 	h.publish(func(b *LiveBatch) { b.Audit = true })
+}
+
+func (h *liveEvents) publishOnline() {
+	h.publish(func(b *LiveBatch) { b.Online = true })
 }

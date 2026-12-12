@@ -1,0 +1,521 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/kukumi1/fluxlite/internal/agenthub"
+	"github.com/kukumi1/fluxlite/internal/agentproto"
+	"github.com/kukumi1/fluxlite/internal/ipgeo"
+	"github.com/kukumi1/fluxlite/internal/model"
+)
+
+const (
+	// OnlineWindow is how long an address counts as online after a
+	// connection from it was last seen.
+	OnlineWindow = 2 * time.Minute
+
+	// entryPeersWait bounds one question to an entry machine's agent. The
+	// answer is a read of two kernel tables.
+	entryPeersWait = 5 * time.Second
+
+	// hostResolveTTL is how long a resolved machine or landing name is
+	// reused. Pages ask every few seconds; names change rarely.
+	hostResolveTTL  = 10 * time.Minute
+	hostResolveWait = 2 * time.Second
+)
+
+// What the panel knows about a route's entry: whether it can see who is
+// connected there.
+const (
+	EntryPending  = "pending"  // not asked yet since the panel started
+	EntryWatched  = "ok"       // the entry machine's agent answered
+	EntryNoAgent  = "no_agent" // the entry machine has no connected agent
+	EntryOutdated = "outdated" // its agent predates the question
+	EntryFailed   = "failed"   // its agent could not answer
+)
+
+// endpoint is a port on a machine: a sing-box node, or what a route lands on.
+type endpoint struct {
+	node int64
+	port int
+}
+
+// directSighting is a client the audit saw connect to a node.
+type directSighting struct {
+	at   endpoint
+	addr netip.Addr
+}
+
+// onlineIPs remembers which addresses were recently connected, and nothing
+// longer than OnlineWindow. It is never written to the database.
+//
+// Two places see clients. A node's sing-box log names whoever connected to
+// it, which for a node reached through a route is the route's last hop. The
+// route's entry machine is the one place that sees that client itself, so
+// its agent is asked who holds connections to the entry port.
+type onlineIPs struct {
+	mu      sync.Mutex
+	direct  map[endpoint]map[netip.Addr]time.Time
+	entry   map[int64]map[netip.Addr]time.Time
+	states  map[int64]string
+	changed bool
+
+	hostsMu sync.Mutex
+	hosts   map[string]resolvedHost
+}
+
+type resolvedHost struct {
+	addrs []netip.Addr
+	at    time.Time
+}
+
+func newOnlineIPs() *onlineIPs {
+	return &onlineIPs{
+		direct: map[endpoint]map[netip.Addr]time.Time{},
+		entry:  map[int64]map[netip.Addr]time.Time{},
+		states: map[int64]string{},
+		hosts:  map[string]resolvedHost{},
+	}
+}
+
+// see records addr in set, reporting whether it was not there before.
+func see(set map[netip.Addr]time.Time, addr netip.Addr, now time.Time) bool {
+	_, known := set[addr]
+	set[addr] = now
+	return !known
+}
+
+// sawDirect is a no-op on a nil receiver: a Service assembled without one, as
+// tests do, keeps no online view.
+func (o *onlineIPs) sawDirect(sightings []directSighting, now time.Time) {
+	if o == nil || len(sightings) == 0 {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, s := range sightings {
+		set := o.direct[s.at]
+		if set == nil {
+			set = map[netip.Addr]time.Time{}
+			o.direct[s.at] = set
+		}
+		if see(set, s.addr, now) {
+			o.changed = true
+		}
+	}
+}
+
+// sawEntry records one answer about a route's entry. An answer that could
+// not be had changes only the state: the addresses seen before age out on
+// their own.
+func (o *onlineIPs) sawEntry(route int64, state string, addrs []netip.Addr, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.states[route] != state {
+		o.states[route] = state
+		o.changed = true
+	}
+	if len(addrs) == 0 {
+		return
+	}
+	set := o.entry[route]
+	if set == nil {
+		set = map[netip.Addr]time.Time{}
+		o.entry[route] = set
+	}
+	for _, a := range addrs {
+		if see(set, a, now) {
+			o.changed = true
+		}
+	}
+}
+
+// keepRoutes forgets routes no longer watched: deleted, stopped, or moved to
+// another entry.
+func (o *onlineIPs) keepRoutes(watched map[int64]bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for id := range o.states {
+		if !watched[id] {
+			delete(o.states, id)
+			delete(o.entry, id)
+			o.changed = true
+		}
+	}
+}
+
+// prune drops addresses not seen within the window.
+func (o *onlineIPs) prune(now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	expire := func(set map[netip.Addr]time.Time) {
+		for a, seen := range set {
+			if now.Sub(seen) > OnlineWindow {
+				delete(set, a)
+				o.changed = true
+			}
+		}
+	}
+	for ep, set := range o.direct {
+		if expire(set); len(set) == 0 {
+			delete(o.direct, ep)
+		}
+	}
+	for id, set := range o.entry {
+		if expire(set); len(set) == 0 {
+			delete(o.entry, id)
+		}
+	}
+}
+
+// takeChanged reports whether an address came or went, or a route's state
+// moved, since it was last asked.
+func (o *onlineIPs) takeChanged() bool {
+	if o == nil {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	changed := o.changed
+	o.changed = false
+	return changed
+}
+
+type onlineSnapshot struct {
+	direct map[endpoint]map[netip.Addr]time.Time
+	entry  map[int64]map[netip.Addr]time.Time
+	states map[int64]string
+}
+
+// snapshot copies what is within the window at now.
+func (o *onlineIPs) snapshot(now time.Time) onlineSnapshot {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	fresh := func(set map[netip.Addr]time.Time) map[netip.Addr]time.Time {
+		out := make(map[netip.Addr]time.Time, len(set))
+		for a, seen := range set {
+			if now.Sub(seen) <= OnlineWindow {
+				out[a] = seen
+			}
+		}
+		return out
+	}
+	snap := onlineSnapshot{
+		direct: make(map[endpoint]map[netip.Addr]time.Time, len(o.direct)),
+		entry:  make(map[int64]map[netip.Addr]time.Time, len(o.entry)),
+		states: make(map[int64]string, len(o.states)),
+	}
+	for ep, set := range o.direct {
+		snap.direct[ep] = fresh(set)
+	}
+	for id, set := range o.entry {
+		snap.entry[id] = fresh(set)
+	}
+	for id, st := range o.states {
+		snap.states[id] = st
+	}
+	return snap
+}
+
+// resolve returns a host's addresses, an address being its own. A failed
+// lookup is remembered like a successful one, so a dead name is not asked
+// for on every page refresh.
+func (o *onlineIPs) resolve(ctx context.Context, host string) []netip.Addr {
+	if host == "" {
+		return nil
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{addr.Unmap()}
+	}
+	o.hostsMu.Lock()
+	cached, ok := o.hosts[host]
+	o.hostsMu.Unlock()
+	if ok && time.Since(cached.at) < hostResolveTTL {
+		return cached.addrs
+	}
+	rctx, cancel := context.WithTimeout(ctx, hostResolveWait)
+	found, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
+	cancel()
+	var addrs []netip.Addr
+	if err == nil {
+		for _, a := range found {
+			addrs = append(addrs, a.Unmap())
+		}
+	}
+	o.hostsMu.Lock()
+	o.hosts[host] = resolvedHost{addrs: addrs, at: time.Now()}
+	o.hostsMu.Unlock()
+	return addrs
+}
+
+// CollectOnlinePeers asks each route entry's agent who is connected, and
+// lets addresses not seen for OnlineWindow go.
+func (s *Service) CollectOnlinePeers(ctx context.Context) error {
+	routes, err := s.store.ListRoutes(ctx)
+	if err != nil {
+		return err
+	}
+	type entryPort struct {
+		route int64
+		port  int
+	}
+	byNode := map[int64][]entryPort{}
+	watched := map[int64]bool{}
+	for _, r := range routes {
+		if !r.Enabled || len(r.Hops) == 0 {
+			continue
+		}
+		watched[r.ID] = true
+		byNode[r.Hops[0].NodeID] = append(byNode[r.Hops[0].NodeID], entryPort{route: r.ID, port: r.EntryPort})
+	}
+	s.online.keepRoutes(watched)
+
+	var wg sync.WaitGroup
+	for nodeID, entries := range byNode {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ports := make([]int, len(entries))
+			for i, e := range entries {
+				ports[i] = e.port
+			}
+			peers, state, err := s.askEntry(ctx, nodeID, ports)
+			if errors.Is(err, errEntryBusy) {
+				return
+			}
+			if err != nil {
+				s.log.Debug("ask entry for its clients", "node", nodeID, "error", err)
+			}
+			now := time.Now()
+			for _, e := range entries {
+				s.online.sawEntry(e.route, state, peers[e.port], now)
+			}
+		}()
+	}
+	wg.Wait()
+
+	s.online.prune(time.Now())
+	s.publishOnlineChanges()
+	return nil
+}
+
+// errEntryBusy means the agent had no room this round; the next one asks
+// again, and nothing about the entry changed.
+var errEntryBusy = errors.New("agent busy")
+
+// askEntry asks a machine's agent who holds connections to its entry ports.
+func (s *Service) askEntry(ctx context.Context, nodeID int64, ports []int) (map[int][]netip.Addr, string, error) {
+	if s.agents == nil {
+		return nil, EntryNoAgent, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, entryPeersWait)
+	defer cancel()
+	res, err := s.agents.hub.Send(ctx, nodeID, agentproto.Command{
+		Name:  agentproto.CommandPeers,
+		Peers: &agentproto.PeersRequest{Ports: ports},
+	})
+	switch {
+	case errors.Is(err, agenthub.ErrOffline):
+		return nil, EntryNoAgent, nil
+	case err != nil:
+		return nil, EntryFailed, err
+	case res.Error == agentproto.ErrBusy:
+		return nil, "", errEntryBusy
+	case res.Error == agentproto.ErrUnsupported:
+		return nil, EntryOutdated, nil
+	case !res.OK || res.Peers == nil:
+		return nil, EntryFailed, errors.New(cmp.Or(res.Error, "no peers in the answer"))
+	}
+	out := make(map[int][]netip.Addr, len(res.Peers.Ports))
+	for port, addrs := range res.Peers.Ports {
+		for _, a := range addrs {
+			if addr, err := netip.ParseAddr(a); err == nil {
+				out[port] = append(out[port], addr.Unmap())
+			}
+		}
+	}
+	return out, EntryWatched, nil
+}
+
+func (s *Service) publishOnlineChanges() {
+	if s.online.takeChanged() {
+		s.events.publishOnline()
+	}
+}
+
+// UseIPGeo locates the online addresses with geo.
+func (s *Service) UseIPGeo(geo *ipgeo.Locator) {
+	s.geo = geo
+}
+
+// RefreshIPGeo fetches the address databases when they changed upstream.
+func (s *Service) RefreshIPGeo(ctx context.Context) error {
+	if s.geo == nil {
+		return nil
+	}
+	return s.geo.Refresh(ctx)
+}
+
+// OnlinePeer is one address connected within OnlineWindow.
+type OnlinePeer struct {
+	IP       string    `json:"ip"`
+	LastSeen time.Time `json:"last_seen"`
+	ipgeo.Location
+	// Machine names the panel machine the address belongs to: a hop handing
+	// on a route's connection, not a client.
+	Machine string `json:"machine,omitempty"`
+	// Via names the route a node's client came in through, seen at that
+	// route's entry. Empty for a client the node itself saw connect.
+	Via string `json:"via,omitempty"`
+}
+
+// RouteOnline is who is connected to a route's entry.
+type RouteOnline struct {
+	State string       `json:"state"`
+	Peers []OnlinePeer `json:"peers"`
+}
+
+// OnlineIPs is the online view the pages show.
+type OnlineIPs struct {
+	WindowSec int                    `json:"window_sec"`
+	Routes    map[int64]*RouteOnline `json:"routes"`
+	// SingBox holds, per sing-box node, the clients that connected to it
+	// directly and those that reached it through a route.
+	SingBox map[int64][]OnlinePeer `json:"singbox"`
+}
+
+// OnlineIPs returns the addresses connected within OnlineWindow, per route
+// entry and per sing-box node.
+func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
+	nodes, err := s.store.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	routes, err := s.store.ListRoutes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users, err := s.store.ListSingBoxUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	machines := s.machineAddrs(ctx, nodes)
+	byID := make(map[int64]*model.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	snap := s.online.snapshot(time.Now())
+	peer := func(addr netip.Addr, seen time.Time, via string) OnlinePeer {
+		p := OnlinePeer{IP: addr.String(), LastSeen: seen.UTC(), Via: via}
+		if s.geo != nil {
+			p.Location = s.geo.Lookup(addr)
+		}
+		if n := machines[addr]; n != nil {
+			p.Machine = n.Name
+		}
+		return p
+	}
+	peersOf := func(set map[netip.Addr]time.Time, via string, into []OnlinePeer) []OnlinePeer {
+		for a, seen := range set {
+			into = append(into, peer(a, seen, via))
+		}
+		return into
+	}
+
+	out := &OnlineIPs{
+		WindowSec: int(OnlineWindow / time.Second),
+		Routes:    map[int64]*RouteOnline{},
+		SingBox:   map[int64][]OnlinePeer{},
+	}
+	landings := map[endpoint][]*model.Route{}
+	for _, r := range routes {
+		if !r.Enabled || len(r.Hops) == 0 {
+			continue
+		}
+		ro := &RouteOnline{State: cmp.Or(snap.states[r.ID], EntryPending), Peers: peersOf(snap.entry[r.ID], "", []OnlinePeer{})}
+		sortPeers(ro.Peers)
+		out.Routes[r.ID] = ro
+		if ep, ok := s.landing(ctx, r, byID, machines); ok {
+			landings[ep] = append(landings[ep], r)
+		}
+	}
+	for _, u := range users {
+		ep := endpoint{node: u.NodeID, port: u.Port}
+		peers := peersOf(snap.direct[ep], "", nil)
+		for _, r := range landings[ep] {
+			peers = peersOf(snap.entry[r.ID], r.Name, peers)
+		}
+		if len(peers) > 0 {
+			sortPeers(peers)
+			out.SingBox[u.ID] = peers
+		}
+	}
+	return out, nil
+}
+
+// sortPeers puts the most recently seen first.
+func sortPeers(peers []OnlinePeer) {
+	slices.SortFunc(peers, func(a, b OnlinePeer) int {
+		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.IP, b.IP)
+	})
+}
+
+// machineAddrs maps every address the panel's machines are known by to the
+// machine. A NAT machine leaving from an address it was not entered with
+// is not in it: nothing the panel stores names that address.
+func (s *Service) machineAddrs(ctx context.Context, nodes []*model.Node) map[netip.Addr]*model.Node {
+	out := map[netip.Addr]*model.Node{}
+	for _, n := range nodes {
+		for _, host := range []string{n.Host, n.IPv6Address, n.IPv6Entry} {
+			for _, a := range s.online.resolve(ctx, host) {
+				if _, taken := out[a]; !taken {
+					out[a] = n
+				}
+			}
+		}
+	}
+	return out
+}
+
+// landing finds the machine port a route delivers to, when that is one of
+// the panel's machines. A loopback target is on the route's last hop.
+func (s *Service) landing(ctx context.Context, r *model.Route, byID map[int64]*model.Node, machines map[netip.Addr]*model.Node) (endpoint, bool) {
+	host, portText, err := net.SplitHostPort(r.Target)
+	if err != nil {
+		return endpoint{}, false
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return endpoint{}, false
+	}
+	last := r.Hops[len(r.Hops)-1].NodeID
+	if host == "localhost" {
+		return endpoint{node: last, port: port}, byID[last] != nil
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.Unmap().IsLoopback() {
+		return endpoint{node: last, port: port}, byID[last] != nil
+	}
+	for _, n := range byID {
+		if n.Host == host {
+			return endpoint{node: n.ID, port: port}, true
+		}
+	}
+	for _, a := range s.online.resolve(ctx, host) {
+		if n := machines[a]; n != nil {
+			return endpoint{node: n.ID, port: port}, true
+		}
+	}
+	return endpoint{}, false
+}

@@ -1,7 +1,8 @@
 // Command fluxlite-agent runs on a node and keeps a connection open to the
 // panel that installed it, pushing the node's resource usage every few
-// seconds, answering the traffic audit's reads of the sing-box logs and
-// timing the route probes' TCP connects. It forwards no traffic and runs no
+// seconds, answering the traffic audit's reads of the sing-box logs, timing
+// the route probes' TCP connects and listing who is connected to the routes
+// entering the node. It forwards no traffic and runs no
 // commands of the panel's choosing: forwarding stays with realm and sing-box,
 // which keep running whatever happens to the agent.
 package main
@@ -27,6 +28,7 @@ import (
 
 	"github.com/kukumi1/fluxlite/internal/agentaudit"
 	"github.com/kukumi1/fluxlite/internal/agentmetrics"
+	"github.com/kukumi1/fluxlite/internal/agentpeers"
 	"github.com/kukumi1/fluxlite/internal/agentprobe"
 	"github.com/kukumi1/fluxlite/internal/agentproto"
 )
@@ -72,7 +74,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	a := &agent{cfg: cfg, collector: agentmetrics.New(), auditor: agentaudit.New(), probe: agentprobe.TCP}
+	a := &agent{cfg: cfg, collector: agentmetrics.New(), auditor: agentaudit.New(), peers: agentpeers.New(), probe: agentprobe.TCP}
 	backoff := minBackoff
 	for {
 		started := time.Now()
@@ -131,6 +133,7 @@ type agent struct {
 	cfg       config
 	collector *agentmetrics.Collector
 	auditor   *agentaudit.Reader
+	peers     *agentpeers.Reader
 	probe     func(context.Context, agentproto.ProbeRequest) agentproto.ProbeResult
 }
 
@@ -274,6 +277,12 @@ func (a *agent) run(ctx context.Context, cancel context.CancelCauseFunc, conn *w
 	case cmd.Name == agentproto.CommandProbe && cmd.Probe != nil:
 		probe := a.probe(ctx, *cmd.Probe)
 		res.OK, res.Probe = true, &probe
+	case cmd.Name == agentproto.CommandPeers && cmd.Peers != nil:
+		if peers, err := a.peers.Run(*cmd.Peers); err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK, res.Peers = true, &peers
+		}
 	default:
 		res.Error = agentproto.ErrUnsupported
 	}

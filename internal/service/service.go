@@ -17,6 +17,7 @@ import (
 
 	"github.com/kukumi1/fluxlite/internal/applier"
 	"github.com/kukumi1/fluxlite/internal/cryptox"
+	"github.com/kukumi1/fluxlite/internal/ipgeo"
 	"github.com/kukumi1/fluxlite/internal/model"
 	"github.com/kukumi1/fluxlite/internal/planner"
 	"github.com/kukumi1/fluxlite/internal/prober"
@@ -42,6 +43,9 @@ type Service struct {
 	log      *slog.Logger
 	audit    *connAudit
 	events   *liveEvents
+	online   *onlineIPs
+	// geo locates online addresses; nil leaves them unlocated.
+	geo *ipgeo.Locator
 	// agents is nil until EnableAgents; without it agents cannot connect.
 	agents *agentState
 
@@ -62,7 +66,7 @@ func New(st *store.Store, sealer *cryptox.Sealer, pool *sshx.Pool, ap *applier.A
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{store: st, sealer: sealer, pool: pool, applier: ap, verifier: vf, realm: realm, log: log, audit: newConnAudit(), events: newLiveEvents()}
+	return &Service{store: st, sealer: sealer, pool: pool, applier: ap, verifier: vf, realm: realm, log: log, audit: newConnAudit(), events: newLiveEvents(), online: newOnlineIPs()}
 }
 
 // NodeInput is the client-supplied description of a node.

@@ -144,6 +144,8 @@ realm 的版本锁在代码里（`internal/applier/realm.go` 的 `RealmVersion`�
 | `/etc/fluxlite/master.key` | 主密钥 | **所有节点凭据永久解不开**，只能全部重新纳管 |
 | `/var/lib/fluxlite/fluxlite.db` | 节点、链路、账号、审计 | 全部配置丢失 |
 
+数据目录下的 `ipgeo/` 是在线 IP 用的归属地库（ip2region），面板每天检查一次更新，丢了会在下次检查时自动重新下载，不用备份。
+
 主密钥必须**离线**另存一份，不要和数据库放在同一台机器、同一个备份集里——两者一起丢等于什么都没备份。
 
 恢复就是把两个文件放回原位、启动服务。节点上的 realm 和 systemd 单元不受影响，链路会在下一次巡检时自动对齐。

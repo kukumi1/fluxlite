@@ -27,9 +27,12 @@ import (
 )
 
 var (
-	ErrNodeInUse      = errors.New("node is still referenced")
-	ErrProbeFirst     = errors.New("node must be probed before it can carry a route")
-	ErrRouteNeedsHops = errors.New("route needs at least one hop")
+	ErrNodeInUse = errors.New("node is still referenced")
+	// ErrNodeUnreachable means a node could not be cleaned up before deletion
+	// because the panel cannot reach it.
+	ErrNodeUnreachable = errors.New("node cannot be reached")
+	ErrProbeFirst      = errors.New("node must be probed before it can carry a route")
+	ErrRouteNeedsHops  = errors.New("route needs at least one hop")
 )
 
 // Service is the application core.
@@ -271,8 +274,16 @@ func (s *Service) UpdateNode(ctx context.Context, id int64, in NodeInput) (*mode
 	return node, nil
 }
 
-// DeleteNode removes a node once nothing references it.
-func (s *Service) DeleteNode(ctx context.Context, id int64) error {
+// nodeReachWait bounds the check that a node can be cleaned up before it is
+// deleted. A machine that is gone should be reported quickly, not after the
+// full dial timeout.
+const nodeReachWait = 10 * time.Second
+
+// DeleteNode removes a node once nothing references it. What the panel put on
+// the machine — its sing-box nodes and its agent — is removed first, which
+// needs the machine reachable. With force, only the panel's record goes: for
+// a machine that no longer exists, there is nothing left to clean.
+func (s *Service) DeleteNode(ctx context.Context, id int64, force bool) error {
 	members, guardErr := s.store.ListSingBoxUsersOnNode(ctx, id)
 	if guardErr != nil {
 		return guardErr
@@ -301,31 +312,54 @@ func (s *Service) DeleteNode(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	users, err := s.store.ListSingBoxUsersOnNode(ctx, id)
-	if err != nil {
-		return err
-	}
-	for _, user := range users {
-		if user.Source != model.SingBoxManaged {
-			continue
+	if !force {
+		if err := s.cleanUpNode(ctx, node, members); err != nil {
+			return err
 		}
-		if err := s.removeSingBoxUser(ctx, node, user); err != nil {
-			return fmt.Errorf("remove sing-box user %s before deleting node: %w", user.Name, err)
-		}
-	}
-	// Left behind, the agent would keep reporting to a panel that no longer
-	// knows its token.
-	if _, err := s.store.NodeAgent(ctx, id); err == nil {
-		if err := s.removeAgentFromNode(ctx, node); err != nil {
-			return fmt.Errorf("remove agent before deleting node: %w", err)
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
 	}
 	if err := s.store.DeleteNode(ctx, id); err != nil {
 		return err
 	}
 	s.dropAgent(id)
+	return nil
+}
+
+// cleanUpNode removes the panel's sing-box nodes and agent from a machine
+// about to be deleted.
+func (s *Service) cleanUpNode(ctx context.Context, node *model.Node, users []*model.SingBoxUser) error {
+	var managed []*model.SingBoxUser
+	for _, u := range users {
+		if u.Source == model.SingBoxManaged {
+			managed = append(managed, u)
+		}
+	}
+	// Left behind, the agent would keep reporting to a panel that no longer
+	// knows its token.
+	_, err := s.store.NodeAgent(ctx, node.ID)
+	hasAgent := err == nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if len(managed) == 0 && !hasAgent {
+		return nil
+	}
+
+	reachCtx, cancel := context.WithTimeout(ctx, nodeReachWait)
+	_, err = s.pool.Get(reachCtx, node)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrNodeUnreachable, err)
+	}
+	for _, user := range managed {
+		if err := s.removeSingBoxUser(ctx, node, user); err != nil {
+			return fmt.Errorf("remove sing-box user %s before deleting node: %w", user.Name, err)
+		}
+	}
+	if hasAgent {
+		if err := s.removeAgentFromNode(ctx, node); err != nil {
+			return fmt.Errorf("remove agent before deleting node: %w", err)
+		}
+	}
 	return nil
 }
 

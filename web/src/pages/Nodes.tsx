@@ -310,17 +310,36 @@ export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onC
   }
 
   async function remove(node: Node) {
-    const ok = await confirm({
-      title: `删除节点 ${node.name}？`,
-      body: "将删除面板机器记录及其托管的 sing-box 服务和配置；仅扫描的外部配置不受影响。链路或跳板仍引用此机器时无法删除。realm 和面板登录公钥不会被清理，删除后会给出卸载命令。",
-      confirmLabel: "删除节点",
-      danger: true,
-    });
+    // 连不上的机器没法上去清理，只能从面板里删记录；先说清楚，再删。
+    const panelOnly = (lead: string) =>
+      confirm({
+        title: `从面板删除 ${node.name}？`,
+        body: `${lead}只会删除面板里的记录，不再去机器上清理；机器上如果还装着 agent 或面板建的 sing-box 节点，会留在那里。`,
+        confirmLabel: "从面板删除",
+        danger: true,
+      });
+    const force = node.status === "offline";
+    const ok = force
+      ? await panelOnly("这台机器现在离线，")
+      : await confirm({
+          title: `删除节点 ${node.name}？`,
+          body: "将删除面板机器记录及其托管的 sing-box 服务和配置；仅扫描的外部配置不受影响。链路或跳板仍引用此机器时无法删除。realm 和面板登录公钥不会被清理，删除后会给出卸载命令。",
+          confirmLabel: "删除节点",
+          danger: true,
+        });
     if (!ok) return;
     setBusyId(node.id);
     setError("");
     try {
-      await api.deleteNode(node.id);
+      try {
+        await api.deleteNode(node.id, force);
+      } catch (err) {
+        if (force || !(err instanceof ApiError) || err.code !== "node_unreachable") throw err;
+        setBusyId(null);
+        if (!(await panelOnly("连不上这台机器，"))) return;
+        setBusyId(node.id);
+        await api.deleteNode(node.id, true);
+      }
       // The panel cannot reach into a machine it no longer manages, so the
       // leftovers — not least its own key in authorized_keys — have to be
       // removed from the node. Say so at the one moment the operator is

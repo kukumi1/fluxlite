@@ -302,11 +302,20 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.svc.DeleteNode(r.Context(), id); err != nil {
+	force := r.URL.Query().Get("force") == "1"
+	if err := s.svc.DeleteNode(r.Context(), id, force); err != nil {
+		if errors.Is(err, service.ErrNodeUnreachable) {
+			writeErrorCode(w, http.StatusConflict, "node_unreachable", err.Error())
+			return
+		}
 		writeError(w, statusForError(err), err.Error())
 		return
 	}
-	s.audit(r, "node.delete", strconv.FormatInt(id, 10), "")
+	detail := ""
+	if force {
+		detail = "panel record only"
+	}
+	s.audit(r, "node.delete", strconv.FormatInt(id, 10), detail)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

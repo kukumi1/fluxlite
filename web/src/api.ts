@@ -464,9 +464,12 @@ export interface EnrollTicket {
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** 页面要据此给出下一步的错误才带，例如 node_unreachable。 */
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -512,7 +515,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       body && typeof body === "object" && "error" in body
         ? String(body.error)
         : `请求失败 (${res.status})`;
-    throw new ApiError(res.status, message);
+    const code = body && typeof body === "object" && "code" in body ? String(body.code) : undefined;
+    throw new ApiError(res.status, message, code);
   }
   return body as T;
 }
@@ -592,7 +596,8 @@ export const api = {
   createNode: (input: NodeInput) => post<Node>("/nodes", input),
   updateNode: (id: number, input: NodeInput) =>
     request<Node>(`/nodes/${id}`, { method: "PUT", body: JSON.stringify(input) }),
-  deleteNode: (id: number) => request<{ ok: boolean }>(`/nodes/${id}`, { method: "DELETE" }),
+  /** force 只删面板里的记录，不去机器上清理，给已经没了的机器用。 */
+  deleteNode: (id: number, force = false) => request<{ ok: boolean }>(`/nodes/${id}${force ? "?force=1" : ""}`, { method: "DELETE" }),
   probeNode: (id: number) => post<ProbeResult>(`/nodes/${id}/probe`),
   installRealm: (id: number) => post<{ realm_version: string }>(`/nodes/${id}/realm`),
   installAgent: (id: number) => post<{ connected: boolean; panel_url: string; insecure: boolean }>(`/nodes/${id}/agent`),

@@ -453,7 +453,7 @@ func (s *Server) telegramExecuteWithApply(ctx context.Context, from telegramBotU
 	case "routes:stop":
 		err = s.svc.StopRoute(ctx, c.ID)
 	case "nodes:delete":
-		err = s.svc.DeleteNode(ctx, c.ID)
+		err = s.svc.DeleteNode(ctx, c.ID, false)
 	case "singbox:delete":
 		err = s.svc.DeleteSingBoxUser(ctx, c.ID)
 	case "singbox:start":

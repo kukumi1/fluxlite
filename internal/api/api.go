@@ -394,6 +394,12 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// writeErrorCode adds a code the page acts on, for an error it offers a way
+// out of rather than only shows.
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
 // statusForError maps domain errors onto HTTP status codes so handlers do not
 // each re-derive the mapping.
 func statusForError(err error) int {

@@ -385,6 +385,10 @@ type OnlinePeer struct {
 	// Via names the route a node's client came in through, seen at that
 	// route's entry. Empty for a client the node itself saw connect.
 	Via string `json:"via,omitempty"`
+	// Gateway marks a private or shared address that is not a panel
+	// machine: a provider's NAT gateway that rewrote the source on the way
+	// in, hiding whoever connected through it.
+	Gateway bool `json:"gateway,omitempty"`
 }
 
 // RouteOnline is who is connected to a route's entry.
@@ -416,7 +420,10 @@ type OnlineClient struct {
 	// Machine is set when the address is one of the panel's machines handing
 	// on connections no route of the panel's accounts for, such as a relay
 	// set up by hand. Its own clients cannot be seen from here.
-	Machine string      `json:"machine,omitempty"`
+	Machine string `json:"machine,omitempty"`
+	// Gateway names the machine whose provider's NAT gateway the address
+	// is. Everyone connecting to that machine directly arrives from it.
+	Gateway string      `json:"gateway,omitempty"`
 	Uses    []OnlineUse `json:"uses"`
 }
 
@@ -461,11 +468,14 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 	snap := s.online.snapshot(time.Now())
 	peer := func(addr netip.Addr, seen time.Time, via string) OnlinePeer {
 		p := OnlinePeer{IP: addr.String(), LastSeen: seen.UTC(), Via: via}
-		if s.geo != nil {
-			p.Location = s.geo.Lookup(addr)
-		}
 		if n := machines[addr]; n != nil {
 			p.Machine = n.Name
+		} else if behindGateway(addr) {
+			p.Gateway = true
+			return p
+		}
+		if s.geo != nil {
+			p.Location = s.geo.Lookup(addr)
 		}
 		return p
 	}
@@ -484,6 +494,7 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 	}
 	clients := onlineClients{}
 	landings := map[endpoint][]*model.Route{}
+	entryOf := map[string]string{}
 	for _, r := range routes {
 		if !r.Enabled || len(r.Hops) == 0 {
 			continue
@@ -491,8 +502,16 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 		ro := &RouteOnline{State: cmp.Or(snap.states[r.ID], EntryPending), Peers: peersOf(snap.entry[r.ID], "", []OnlinePeer{})}
 		sortPeers(ro.Peers)
 		out.Routes[r.ID] = ro
+		if n := byID[r.Hops[0].NodeID]; n != nil {
+			entryOf[r.Name] = n.Name
+		}
 		for _, p := range ro.Peers {
-			clients.add(p, OnlineUse{Route: r.Name})
+			use := OnlineUse{Route: r.Name}
+			if p.Gateway {
+				clients.addGateway(p, entryOf[r.Name], use)
+				continue
+			}
+			clients.add(p, use)
 		}
 		if ro.State != EntryWatched && ro.State != EntryPending {
 			out.Blind = append(out.Blind, BlindRoute{Name: r.Name, State: ro.State})
@@ -528,11 +547,16 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 		}
 		for _, p := range peers {
 			use := OnlineUse{Node: name, Machine: machine, Route: p.Via}
-			if p.Machine != "" && p.Via == "" && !routedHop(ep, p) {
+			switch {
+			case p.Gateway && p.Via != "":
+				clients.addGateway(p, entryOf[p.Via], use)
+			case p.Gateway:
+				clients.addGateway(p, machine, use)
+			case p.Machine != "" && p.Via == "" && !routedHop(ep, p):
 				clients.addHop(p, use)
-				continue
+			default:
+				clients.add(p, use)
 			}
-			clients.add(p, use)
 		}
 	}
 
@@ -560,26 +584,32 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 
 // onlineClients gathers the uses of each client address. The panel's own
 // machines are hops, not clients, and are left out unless nothing else
-// explains them.
+// explains them; so are the gateways that hide clients.
 type onlineClients map[string]*OnlineClient
 
 func (c onlineClients) add(p OnlinePeer, use OnlineUse) {
-	if p.Machine == "" {
-		c.put(p, use)
+	if p.Machine == "" && !p.Gateway {
+		c.put(p.IP, p, use)
 	}
 }
 
 // addHop lists a panel machine relaying connections no route accounts for,
 // so the node it relays to does not look unused.
 func (c onlineClients) addHop(p OnlinePeer, use OnlineUse) {
-	c.put(p, use).Machine = p.Machine
+	c.put(p.IP, p, use).Machine = p.Machine
 }
 
-func (c onlineClients) put(p OnlinePeer, use OnlineUse) *OnlineClient {
-	client := c[p.IP]
+// addGateway lists the gateway in front of machine. Providers reuse the
+// same private ranges, so one address on two machines is two gateways.
+func (c onlineClients) addGateway(p OnlinePeer, machine string, use OnlineUse) {
+	c.put(machine+"/"+p.IP, p, use).Gateway = machine
+}
+
+func (c onlineClients) put(key string, p OnlinePeer, use OnlineUse) *OnlineClient {
+	client := c[key]
 	if client == nil {
 		client = &OnlineClient{IP: p.IP, Location: p.Location}
-		c[p.IP] = client
+		c[key] = client
 	}
 	if p.LastSeen.After(client.LastSeen) {
 		client.LastSeen = p.LastSeen
@@ -620,7 +650,7 @@ func (c onlineClients) list() []OnlineClient {
 		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.IP, b.IP)
+		return cmp.Or(cmp.Compare(a.IP, b.IP), cmp.Compare(a.Gateway, b.Gateway))
 	})
 	return out
 }
@@ -681,4 +711,15 @@ func (s *Service) landing(ctx context.Context, r *model.Route, byID map[int64]*m
 		}
 	}
 	return endpoint{}, false
+}
+
+// sharedAddressSpace is the carrier-grade NAT range (RFC 6598), which
+// netip does not count as private.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// behindGateway reports an address no client connects from over the
+// internet: a NAT gateway or relay inside the provider's network stands
+// between the client and the machine.
+func behindGateway(addr netip.Addr) bool {
+	return addr.IsPrivate() || addr.IsLinkLocalUnicast() || sharedAddressSpace.Contains(addr)
 }

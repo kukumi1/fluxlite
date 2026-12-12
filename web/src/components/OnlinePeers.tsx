@@ -1,6 +1,6 @@
 import type { EntryState, OnlinePeer } from "../api";
 import { describeAge } from "../lib/format";
-import { clientCount, useNow } from "../lib/online-ips";
+import { clientCount, isClient, useNow } from "../lib/online-ips";
 import { Banner, Modal } from "./Modal";
 import "./online-peers.css";
 
@@ -56,8 +56,8 @@ interface DialogProps {
 
 export function OnlinePeersDialog({ title, peers, state, windowSec, source, onClose }: DialogProps) {
   const now = useNow(5000);
-  const clients = peers.filter((p) => !p.machine);
-  const machines = peers.filter((p) => p.machine);
+  const clients = peers.filter(isClient);
+  const relays = peers.filter((p) => !isClient(p));
   const reason = blindReason(state);
   const minutes = Math.max(1, Math.round(windowSec / 60));
 
@@ -77,13 +77,13 @@ export function OnlinePeersDialog({ title, peers, state, windowSec, source, onCl
           ))}
         </ul>
       )}
-      {machines.length > 0 && (
+      {relays.length > 0 && (
         <section className="online-relays">
           <h3>
-            自己的机器<small>链路中转过来的连接，不是客户端</small>
+            中转和网关<small>自己的机器中转过来的，或机器商 NAT 网关转进来的，不是客户端</small>
           </h3>
-          <ul className="online-list" aria-label="自己的机器">
-            {machines.map((p) => (
+          <ul className="online-list" aria-label="中转和网关">
+            {relays.map((p) => (
               <PeerRow key={p.ip} peer={p} now={now} />
             ))}
           </ul>
@@ -104,6 +104,11 @@ function PeerRow({ peer: p, now }: { peer: OnlinePeer; now: number }) {
       <span className="online-where">
         {p.machine ? (
           <strong>{p.machine}</strong>
+        ) : p.gateway ? (
+          <>
+            <strong>NAT 网关</strong>
+            <em>来源被机器商改写，看不到是谁</em>
+          </>
         ) : (
           <>
             <span>{p.region || "未知位置"}</span>

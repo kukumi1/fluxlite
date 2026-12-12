@@ -7,7 +7,7 @@ import { ListToolbar } from "../components/ListToolbar";
 import { Banner } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { describeAge } from "../lib/format";
-import { useNow } from "../lib/online-ips";
+import { isStandIn, useNow } from "../lib/online-ips";
 import { regionOf } from "../lib/region";
 import "../components/online-peers.css";
 import "./management-redesign.css";
@@ -20,13 +20,13 @@ const BLIND_SHORT: Record<EntryState, string> = {
   failed: "agent 没答上来",
 };
 
-/** 经中转来的：从链路入口看到的客户端，或是面板链路以外替别人中转的自家机器。 */
+/** 经中转来的：从链路入口看到的客户端，或中转机、NAT 网关这类替身。 */
 function viaRoute(c: OnlineClient): boolean {
-  return Boolean(c.machine) || c.uses.some((u) => u.route);
+  return isStandIn(c) || c.uses.some((u) => u.route);
 }
 
 function searchText(c: OnlineClient): string {
-  return [c.ip, c.region, c.isp, c.machine, ...c.uses.flatMap((u) => [u.node, u.machine, u.route])].join(" ").toLowerCase();
+  return [c.ip, c.region, c.isp, c.machine, c.gateway, c.gateway && "NAT 网关", ...c.uses.flatMap((u) => [u.node, u.machine, u.route])].join(" ").toLowerCase();
 }
 
 /** 流量审计页的「在线 IP」：全面板此刻有谁在连、各自用着哪些节点，一张表看完。 */
@@ -36,7 +36,7 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
   const now = useNow(5000);
 
   const clients = online?.clients ?? [];
-  const people = clients.filter((c) => !c.machine);
+  const people = clients.filter((c) => !isStandIn(c));
   const blind = online?.blind ?? [];
   const minutes = Math.max(1, Math.round((online?.window_sec ?? 120) / 60));
   const searched = clients.filter((c) => searchText(c).includes(search.trim().toLowerCase()));
@@ -91,13 +91,13 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
       ) : (
         <div className="online-board" role="list" aria-label="在线客户端">
           {shown.map((c) => (
-            <ClientRow key={c.ip} client={c} now={now} />
+            <ClientRow key={`${c.gateway ?? ""}/${c.ip}`} client={c} now={now} />
           ))}
         </div>
       )}
 
       <p className="online-foot">
-        直连节点的 IP 来自它的 sing-box 日志；经链路来的来自链路入口机的 agent，只看得到 TCP。同一个人经链路连到节点只算一次，记在节点上。面板里的机器转发了面板链路以外的连接时单独列出，不算在线 IP。归属地来自 ip2region 离线库，只在面板服务器上查，仅供参考。
+        直连节点的 IP 来自它的 sing-box 日志；经链路来的来自链路入口机的 agent，只看得到 TCP。同一个人经链路连到节点只算一次，记在节点上。面板里的机器转发了面板链路以外的连接时单独列出；NAT 机的机器商把来源改写成网关内网地址的，也单独列成「NAT 网关」。这两类都不算在线 IP。归属地来自 ip2region 离线库，只在面板服务器上查，仅供参考。
       </p>
     </div>
   );
@@ -106,13 +106,18 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
 function ClientRow({ client: c, now }: { client: OnlineClient; now: number }) {
   const age = Math.max(0, now - new Date(c.last_seen).getTime());
   return (
-    <div role="listitem" className={`online-board-row${age < 15000 ? " is-fresh" : ""}${c.machine ? " is-hop" : ""}`}>
+    <div role="listitem" className={`online-board-row${age < 15000 ? " is-fresh" : ""}${isStandIn(c) ? " is-hop" : ""}`}>
       <div className="online-board-who">
         <span className="online-ip">{c.ip}</span>
         {c.machine ? (
           <span className="online-where" title="这台机器在替别人转发，但面板里没有对应的链路，所以看不到它背后真正的客户端">
             <span>自己的机器 {c.machine}</span>
             <em>在中转，背后的人看不到</em>
+          </span>
+        ) : c.gateway ? (
+          <span className="online-where" title="这台机器的机器商在网关上改写了来源地址，直连它的人都显示成这个内网地址，真实来源拿不到。走面板链路进来的人在入口那边看得到">
+            <span>{c.gateway} 的 NAT 网关</span>
+            <em>来源被机器商改写，直连的人看不到</em>
           </span>
         ) : (
           <span className="online-where">

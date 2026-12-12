@@ -7,7 +7,7 @@ import { Flag } from "../components/Flag";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
 import { useLiveEvents } from "../lib/live-events";
-import { useOnlineIPs } from "../lib/online-ips";
+import { isStandIn, useOnlineIPs } from "../lib/online-ips";
 import { readPreference, writePreference } from "../lib/preferences";
 import { OnlineClients } from "./OnlineClients";
 import { regionOf, TONE_CYCLE } from "../lib/region";
@@ -67,7 +67,7 @@ export function TrafficAudit() {
         访问记录
       </button>
       <button className={tab === "online" ? "active" : ""} aria-pressed={tab === "online"} onClick={() => choose("online")}>
-        在线 IP{online && <span className="segmented-count">{online.clients.length}</span>}
+        在线 IP{online && <span className="segmented-count">{online.clients.filter((c) => !isStandIn(c)).length}</span>}
       </button>
     </div>
   );

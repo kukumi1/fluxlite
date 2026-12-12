@@ -352,6 +352,8 @@ export interface OnlinePeer {
   machine?: string;
   /** 经哪条链路来的；空表示直接连到这个节点。 */
   via?: string;
+  /** 内网或运营商共享地址：机器商的 NAT 网关改写了来源，背后是谁看不到。 */
+  gateway?: boolean;
 }
 
 /** 面板能不能看到链路入口上是谁在连。 */
@@ -379,6 +381,8 @@ export interface OnlineClient {
   isp?: string;
   /** 这个地址是面板里的机器，在转发面板链路以外的连接；它背后的客户端看不到。 */
   machine?: string;
+  /** 这个地址是哪台机器的 NAT 网关；直连那台机器的人都从它进来，看不到是谁。 */
+  gateway?: string;
   uses: OnlineUse[];
 }
 

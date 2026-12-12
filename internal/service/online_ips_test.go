@@ -355,3 +355,57 @@ func TestOnlineIPsListClientsOfInboundsThePanelDidNotCreate(t *testing.T) {
 		t.Fatal("the last hop of a route is not a client")
 	}
 }
+
+// NAT 机的机器商把来源改写成自己网关的内网地址：那不是客户端，单列成「某台机器
+// 的 NAT 网关」，不算在线 IP；两家机器商用同一个内网地址时是两个网关。
+func TestOnlineIPsListNATGatewaysApartFromClients(t *testing.T) {
+	ctx := context.Background()
+	st, svc := onlineTestService(t)
+	fac := onlineNode(t, st, "FAC-TW", "192.0.2.3")
+	legend := onlineNode(t, st, "Legend-SG", "192.0.2.6")
+	now := time.Now()
+	managed := &model.SingBoxUser{NodeID: legend.ID, Name: "丙", Protocol: model.SingBoxSS2022, Port: 21003, Source: model.SingBoxManaged, Enabled: true, PeriodStartedAt: now, PeriodEndsAt: now.Add(time.Hour), PeriodDays: 30}
+	if err := st.CreateSingBoxUser(ctx, managed); err != nil {
+		t.Fatal(err)
+	}
+	svc.online.sawDirect([]directSighting{
+		{at: endpoint{node: fac.ID, port: 21343}, name: "FAC-TW:21343", addr: netip.MustParseAddr("192.168.20.100")},
+		{at: endpoint{node: legend.ID, port: 21003}, name: "丙", addr: netip.MustParseAddr("192.168.20.100")},
+		{at: endpoint{node: legend.ID, port: 21003}, name: "丙", addr: netip.MustParseAddr("100.64.1.1")},
+		{at: endpoint{node: legend.ID, port: 21003}, name: "丙", addr: netip.MustParseAddr("61.139.2.69")},
+	}, now)
+
+	view, err := svc.OnlineIPs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers := peerIPs(view.SingBox[managed.ID])
+	if p := peers["100.64.1.1"]; !p.Gateway || p.Region != "" {
+		t.Fatalf("a shared address must read as a gateway: %+v", p)
+	}
+	if p := peers["61.139.2.69"]; p.Gateway {
+		t.Fatalf("a public address is a client: %+v", p)
+	}
+
+	gateways := map[string]OnlineClient{}
+	var people []string
+	for _, c := range view.Clients {
+		if c.Gateway != "" {
+			gateways[c.Gateway+"/"+c.IP] = c
+		} else {
+			people = append(people, c.IP)
+		}
+	}
+	if !slices.Equal(people, []string{"61.139.2.69"}) {
+		t.Fatalf("clients = %v, gateways must not count", people)
+	}
+	if len(gateways) != 3 {
+		t.Fatalf("gateways = %+v", gateways)
+	}
+	if g := gateways["FAC-TW/192.168.20.100"]; len(g.Uses) != 1 || g.Uses[0].Node != "FAC-TW:21343" {
+		t.Fatalf("FAC-TW's gateway = %+v", g)
+	}
+	if g := gateways["Legend-SG/192.168.20.100"]; len(g.Uses) != 1 || g.Uses[0].Node != "丙" {
+		t.Fatalf("the same address in front of another machine is another gateway: %+v", g)
+	}
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type OnlineIPs, type OnlinePeer } from "../api";
+import { api, type OnlineClient, type OnlineIPs, type OnlinePeer } from "../api";
 import { useLiveEvents } from "./live-events";
 
 // 推送在线时，有人上线或离开会立刻收到通知；轮询只是推送断开时的兜底。
@@ -44,7 +44,17 @@ export function useNow(everyMs: number): number {
   return now;
 }
 
-/** 客户端（不含自己的中转机）的不同 IP 数。同一个 IP 直连和经链路各出现一次，只算一个。 */
+/** 真正的客户端：不是自己的中转机，也不是机器商的 NAT 网关。 */
+export function isClient(p: OnlinePeer): boolean {
+  return !p.machine && !p.gateway;
+}
+
+/** 汇总表里不是客户端本人的一行：替别人中转的自家机器，或机器商的 NAT 网关。 */
+export function isStandIn(c: OnlineClient): boolean {
+  return Boolean(c.machine || c.gateway);
+}
+
+/** 客户端的不同 IP 数。同一个 IP 直连和经链路各出现一次，只算一个。 */
 export function clientCount(peers: OnlinePeer[]): number {
-  return new Set(peers.filter((p) => !p.machine).map((p) => p.ip)).size;
+  return new Set(peers.filter(isClient).map((p) => p.ip)).size;
 }

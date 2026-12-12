@@ -729,7 +729,13 @@ func (a *connAudit) noteClient(node *model.Node, src *logSource, conn audit.Conn
 	if err != nil {
 		return
 	}
-	a.seen = append(a.seen, directSighting{at: endpoint{node: node.ID, port: n.port}, addr: from.Addr().Unmap()})
+	// A loopback peer is a relay on the same machine handing a route's
+	// connection on, never a client.
+	addr := from.Addr().Unmap()
+	if addr.IsLoopback() || addr.IsUnspecified() {
+		return
+	}
+	a.seen = append(a.seen, directSighting{at: endpoint{node: node.ID, port: n.port}, name: n.name, addr: addr})
 }
 
 // isUDPOverTCP reports sing-box's UDP-over-TCP placeholder destinations. A

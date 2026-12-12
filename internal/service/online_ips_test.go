@@ -293,14 +293,65 @@ func TestOnlineAddressesExpire(t *testing.T) {
 func TestAuditNotesTheClientOfAKnownInbound(t *testing.T) {
 	a := newConnAudit()
 	node := &model.Node{ID: 3, Name: "tw"}
-	src := &logSource{nodes: []*auditNode{{port: 20001, tag: "ss-in", typ: "shadowsocks"}}}
+	src := &logSource{nodes: []*auditNode{{name: "tw:20001", port: 20001, tag: "ss-in", typ: "shadowsocks"}}}
 
 	a.noteClient(node, src, audit.Conn{From: "[::ffff:61.139.2.69]:5555", InboundType: "shadowsocks", Inbound: "ss-in", To: "example.com:443"})
 	a.noteClient(node, src, audit.Conn{From: "203.0.113.5:1", InboundType: "vless", Inbound: "other", To: "example.com:443"})
 	a.noteClient(node, src, audit.Conn{InboundType: "shadowsocks", Inbound: "ss-in", To: "example.com:443"})
+	a.noteClient(node, src, audit.Conn{From: "127.0.0.1:40000", InboundType: "shadowsocks", Inbound: "ss-in", To: "example.com:443"})
 
-	want := directSighting{at: endpoint{node: 3, port: 20001}, addr: netip.MustParseAddr("61.139.2.69")}
+	want := directSighting{at: endpoint{node: 3, port: 20001}, name: "tw:20001", addr: netip.MustParseAddr("61.139.2.69")}
 	if len(a.seen) != 1 || a.seen[0] != want {
 		t.Fatalf("seen = %+v, want only %+v", a.seen, want)
+	}
+}
+
+// 机器上另装的 sing-box（不是面板建的节点）照样有人在用：客户端要列出来，挂在
+// 访问记录里的那个名字下；经链路落到它的，入口看到的真实客户端也合到它名下。
+// 面板里的机器手动转过来、又没有对应链路的，单列出来，说明背后的人看不到。
+func TestOnlineIPsListClientsOfInboundsThePanelDidNotCreate(t *testing.T) {
+	ctx := context.Background()
+	st, svc := onlineTestService(t)
+	hk := onlineNode(t, st, "hk", "192.0.2.1")
+	fac := onlineNode(t, st, "FAC-TW", "192.0.2.3")
+	cn := onlineNode(t, st, "cn-relay", "192.0.2.5")
+	createRoute(t, st, "cd-hk-fac", "192.0.2.3:21342", 10071, hk)
+	connectAgent(t, st, svc, hk, map[int][]string{10071: {"125.69.1.69"}}, false)
+	if err := svc.CollectOnlinePeers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.online.sawDirect([]directSighting{
+		{at: endpoint{node: fac.ID, port: 21343}, name: "FAC-TW:21343", addr: netip.MustParseAddr("61.139.2.69")},
+		{at: endpoint{node: fac.ID, port: 21343}, name: "FAC-TW:21343", addr: netip.MustParseAddr("192.0.2.5")},
+		{at: endpoint{node: fac.ID, port: 21342}, name: "FAC-TW:21342", addr: netip.MustParseAddr("192.0.2.1")},
+	}, time.Now())
+
+	view, err := svc.OnlineIPs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.SingBox) != 0 {
+		t.Fatalf("no panel node, nothing per node: %+v", view.SingBox)
+	}
+	clients := map[string]OnlineClient{}
+	for _, c := range view.Clients {
+		clients[c.IP] = c
+	}
+	if len(clients) != 3 {
+		t.Fatalf("clients = %+v", view.Clients)
+	}
+	direct := clients["61.139.2.69"]
+	if direct.Machine != "" || len(direct.Uses) != 1 || direct.Uses[0] != (OnlineUse{Node: "FAC-TW:21343", Machine: "FAC-TW", LastSeen: direct.LastSeen}) {
+		t.Fatalf("direct client of the hand-made inbound = %+v", direct)
+	}
+	routed := clients["125.69.1.69"]
+	if len(routed.Uses) != 1 || routed.Uses[0].Node != "FAC-TW:21342" || routed.Uses[0].Route != "cd-hk-fac" {
+		t.Fatalf("the route's client must land on the inbound, not stand alone: %+v", routed)
+	}
+	if hop := clients["192.0.2.5"]; hop.Machine != cn.Name || len(hop.Uses) != 1 || hop.Uses[0].Node != "FAC-TW:21343" {
+		t.Fatalf("a machine relaying without a route = %+v", hop)
+	}
+	if _, ok := clients["192.0.2.1"]; ok {
+		t.Fatal("the last hop of a route is not a client")
 	}
 }

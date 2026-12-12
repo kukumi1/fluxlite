@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -48,9 +49,12 @@ type endpoint struct {
 	port int
 }
 
-// directSighting is a client the audit saw connect to a node.
+// directSighting is a client the audit saw connect to a node. name is what
+// the audit list calls the node, which for an inbound the panel did not
+// create is the only name it has.
 type directSighting struct {
 	at   endpoint
+	name string
 	addr netip.Addr
 }
 
@@ -64,6 +68,7 @@ type directSighting struct {
 type onlineIPs struct {
 	mu      sync.Mutex
 	direct  map[endpoint]map[netip.Addr]time.Time
+	names   map[endpoint]string
 	entry   map[int64]map[netip.Addr]time.Time
 	states  map[int64]string
 	changed bool
@@ -80,6 +85,7 @@ type resolvedHost struct {
 func newOnlineIPs() *onlineIPs {
 	return &onlineIPs{
 		direct: map[endpoint]map[netip.Addr]time.Time{},
+		names:  map[endpoint]string{},
 		entry:  map[int64]map[netip.Addr]time.Time{},
 		states: map[int64]string{},
 		hosts:  map[string]resolvedHost{},
@@ -107,6 +113,7 @@ func (o *onlineIPs) sawDirect(sightings []directSighting, now time.Time) {
 			set = map[netip.Addr]time.Time{}
 			o.direct[s.at] = set
 		}
+		o.names[s.at] = s.name
 		if see(set, s.addr, now) {
 			o.changed = true
 		}
@@ -167,6 +174,7 @@ func (o *onlineIPs) prune(now time.Time) {
 	for ep, set := range o.direct {
 		if expire(set); len(set) == 0 {
 			delete(o.direct, ep)
+			delete(o.names, ep)
 		}
 	}
 	for id, set := range o.entry {
@@ -191,6 +199,7 @@ func (o *onlineIPs) takeChanged() bool {
 
 type onlineSnapshot struct {
 	direct map[endpoint]map[netip.Addr]time.Time
+	names  map[endpoint]string
 	entry  map[int64]map[netip.Addr]time.Time
 	states map[int64]string
 }
@@ -210,6 +219,7 @@ func (o *onlineIPs) snapshot(now time.Time) onlineSnapshot {
 	}
 	snap := onlineSnapshot{
 		direct: make(map[endpoint]map[netip.Addr]time.Time, len(o.direct)),
+		names:  maps.Clone(o.names),
 		entry:  make(map[int64]map[netip.Addr]time.Time, len(o.entry)),
 		states: make(map[int64]string, len(o.states)),
 	}
@@ -403,7 +413,11 @@ type OnlineClient struct {
 	IP       string    `json:"ip"`
 	LastSeen time.Time `json:"last_seen"`
 	ipgeo.Location
-	Uses []OnlineUse `json:"uses"`
+	// Machine is set when the address is one of the panel's machines handing
+	// on connections no route of the panel's accounts for, such as a relay
+	// set up by hand. Its own clients cannot be seen from here.
+	Machine string      `json:"machine,omitempty"`
+	Uses    []OnlineUse `json:"uses"`
 }
 
 // OnlineUse is one thing a client is connected to: a sing-box node, reached
@@ -487,36 +501,81 @@ func (s *Service) OnlineIPs(ctx context.Context) (*OnlineIPs, error) {
 			landings[ep] = append(landings[ep], r)
 		}
 	}
-	for _, u := range users {
-		ep := endpoint{node: u.NodeID, port: u.Port}
+	// A node's clients are those its log saw plus those the entries of the
+	// routes landing on it saw. A panel machine in its log is the last hop of
+	// one of those routes, or else a relay the panel knows nothing about.
+	nodePeers := func(ep endpoint) []OnlinePeer {
 		peers := peersOf(snap.direct[ep], "", nil)
 		for _, r := range landings[ep] {
 			peers = peersOf(snap.entry[r.ID], r.Name, peers)
 		}
-		if len(peers) > 0 {
-			sortPeers(peers)
-			out.SingBox[u.ID] = peers
+		sortPeers(peers)
+		return peers
+	}
+	routedHop := func(ep endpoint, p OnlinePeer) bool {
+		hop := machines[netip.MustParseAddr(p.IP)]
+		for _, r := range landings[ep] {
+			if r.Hops[len(r.Hops)-1].NodeID == hop.ID {
+				return true
+			}
 		}
+		return false
+	}
+	noteUses := func(ep endpoint, name string, peers []OnlinePeer) {
 		var machine string
-		if n := byID[u.NodeID]; n != nil {
+		if n := byID[ep.node]; n != nil {
 			machine = n.Name
 		}
 		for _, p := range peers {
-			clients.add(p, OnlineUse{Node: u.Name, Machine: machine, Route: p.Via})
+			use := OnlineUse{Node: name, Machine: machine, Route: p.Via}
+			if p.Machine != "" && p.Via == "" && !routedHop(ep, p) {
+				clients.addHop(p, use)
+				continue
+			}
+			clients.add(p, use)
 		}
+	}
+
+	managed := map[endpoint]bool{}
+	for _, u := range users {
+		ep := endpoint{node: u.NodeID, port: u.Port}
+		managed[ep] = true
+		peers := nodePeers(ep)
+		if len(peers) > 0 {
+			out.SingBox[u.ID] = peers
+		}
+		noteUses(ep, u.Name, peers)
+	}
+	// Inbounds the panel did not create are audited all the same, and their
+	// clients are as much online as anyone's.
+	for ep, set := range snap.direct {
+		if managed[ep] || len(set) == 0 {
+			continue
+		}
+		noteUses(ep, cmp.Or(snap.names[ep], strconv.Itoa(ep.port)), nodePeers(ep))
 	}
 	out.Clients = clients.list()
 	return out, nil
 }
 
 // onlineClients gathers the uses of each client address. The panel's own
-// machines are hops, not clients, and are left out.
+// machines are hops, not clients, and are left out unless nothing else
+// explains them.
 type onlineClients map[string]*OnlineClient
 
 func (c onlineClients) add(p OnlinePeer, use OnlineUse) {
-	if p.Machine != "" {
-		return
+	if p.Machine == "" {
+		c.put(p, use)
 	}
+}
+
+// addHop lists a panel machine relaying connections no route accounts for,
+// so the node it relays to does not look unused.
+func (c onlineClients) addHop(p OnlinePeer, use OnlineUse) {
+	c.put(p, use).Machine = p.Machine
+}
+
+func (c onlineClients) put(p OnlinePeer, use OnlineUse) *OnlineClient {
 	client := c[p.IP]
 	if client == nil {
 		client = &OnlineClient{IP: p.IP, Location: p.Location}
@@ -527,6 +586,7 @@ func (c onlineClients) add(p OnlinePeer, use OnlineUse) {
 	}
 	use.LastSeen = p.LastSeen
 	client.Uses = append(client.Uses, use)
+	return client
 }
 
 // list orders the clients by when they were last seen. A client seen at a

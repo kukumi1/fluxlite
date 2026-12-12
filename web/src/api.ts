@@ -377,6 +377,8 @@ export interface OnlineClient {
   last_seen: string;
   region?: string;
   isp?: string;
+  /** 这个地址是面板里的机器，在转发面板链路以外的连接；它背后的客户端看不到。 */
+  machine?: string;
   uses: OnlineUse[];
 }
 

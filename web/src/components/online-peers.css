@@ -88,6 +88,7 @@
 .online-use b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .online-use small { color: var(--muted-foreground); font-size: 11.5px; }
 .online-use .chip-flag { width: 14px; height: 14px; margin-left: 0; flex: none; }
+.online-board-row.is-hop .online-ip { color: var(--muted-foreground); font-weight: 500; }
 .online-use.route-only { padding-left: 9px; color: var(--muted-foreground); border-style: dashed; }
 .online-management > .online-foot { margin-top: 4px; }
 

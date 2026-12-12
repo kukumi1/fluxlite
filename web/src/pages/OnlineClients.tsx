@@ -20,12 +20,13 @@ const BLIND_SHORT: Record<EntryState, string> = {
   failed: "agent 没答上来",
 };
 
+/** 经中转来的：从链路入口看到的客户端，或是面板链路以外替别人中转的自家机器。 */
 function viaRoute(c: OnlineClient): boolean {
-  return c.uses.some((u) => u.route);
+  return Boolean(c.machine) || c.uses.some((u) => u.route);
 }
 
 function searchText(c: OnlineClient): string {
-  return [c.ip, c.region, c.isp, ...c.uses.flatMap((u) => [u.node, u.machine, u.route])].join(" ").toLowerCase();
+  return [c.ip, c.region, c.isp, c.machine, ...c.uses.flatMap((u) => [u.node, u.machine, u.route])].join(" ").toLowerCase();
 }
 
 /** 流量审计页的「在线 IP」：全面板此刻有谁在连、各自用着哪些节点，一张表看完。 */
@@ -35,6 +36,7 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
   const now = useNow(5000);
 
   const clients = online?.clients ?? [];
+  const people = clients.filter((c) => !c.machine);
   const blind = online?.blind ?? [];
   const minutes = Math.max(1, Math.round((online?.window_sec ?? 120) / 60));
   const searched = clients.filter((c) => searchText(c).includes(search.trim().toLowerCase()));
@@ -57,9 +59,9 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
       )}
 
       <dl className="stat-strip">
-        <div className="tone-lime"><i><Users size={16} /></i><dt>在线 IP</dt><dd>{clients.length}</dd></div>
+        <div className="tone-lime"><i><Users size={16} /></i><dt>在线 IP</dt><dd>{people.length}</dd></div>
         <div className="tone-sky"><i><Server size={16} /></i><dt>有人在用的节点</dt><dd>{nodes.size}</dd></div>
-        <div className="tone-lilac"><i><RouteIcon size={16} /></i><dt>经链路来的</dt><dd>{clients.filter(viaRoute).length}</dd></div>
+        <div className="tone-lilac"><i><RouteIcon size={16} /></i><dt>经链路来的</dt><dd>{people.filter(viaRoute).length}</dd></div>
         <div className="tone-peach"><i><Network size={16} /></i><dt>看不到的链路</dt><dd>{blind.length}</dd></div>
       </dl>
 
@@ -95,7 +97,7 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
       )}
 
       <p className="online-foot">
-        直连节点的 IP 来自它的 sing-box 日志；经链路来的来自链路入口机的 agent，只看得到 TCP。同一个人经链路连到节点只算一次，记在节点上。归属地来自 ip2region 离线库，只在面板服务器上查，仅供参考。
+        直连节点的 IP 来自它的 sing-box 日志；经链路来的来自链路入口机的 agent，只看得到 TCP。同一个人经链路连到节点只算一次，记在节点上。面板里的机器转发了面板链路以外的连接时单独列出，不算在线 IP。归属地来自 ip2region 离线库，只在面板服务器上查，仅供参考。
       </p>
     </div>
   );
@@ -104,13 +106,20 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
 function ClientRow({ client: c, now }: { client: OnlineClient; now: number }) {
   const age = Math.max(0, now - new Date(c.last_seen).getTime());
   return (
-    <div role="listitem" className={`online-board-row${age < 15000 ? " is-fresh" : ""}`}>
+    <div role="listitem" className={`online-board-row${age < 15000 ? " is-fresh" : ""}${c.machine ? " is-hop" : ""}`}>
       <div className="online-board-who">
         <span className="online-ip">{c.ip}</span>
-        <span className="online-where">
-          <span>{c.region || "未知位置"}</span>
-          {c.isp && <em>{c.isp}</em>}
-        </span>
+        {c.machine ? (
+          <span className="online-where" title="这台机器在替别人转发，但面板里没有对应的链路，所以看不到它背后真正的客户端">
+            <span>自己的机器 {c.machine}</span>
+            <em>在中转，背后的人看不到</em>
+          </span>
+        ) : (
+          <span className="online-where">
+            <span>{c.region || "未知位置"}</span>
+            {c.isp && <em>{c.isp}</em>}
+          </span>
+        )}
       </div>
       <div className="online-board-uses">
         {c.uses.map((u) => (

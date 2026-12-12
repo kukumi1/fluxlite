@@ -60,8 +60,8 @@ type fileCursor struct {
 	truncate bool
 }
 
-// logSource is one log the machine's sing-box processes write to, with where
-// the last read stopped and the inbounds whose lines appear in it.
+// logSource is one log the machine's sing-box or xray processes write to,
+// with where the last read stopped and the inbounds whose lines appear in it.
 type logSource struct {
 	id          string // "f:<path>" or "u:<unit>"
 	path        string
@@ -71,17 +71,40 @@ type logSource struct {
 	cursor      string
 	corr        *audit.Correlator
 	nodes       []*auditNode
+	// xray is set for an xray access log, with what its config says about
+	// the outbounds its lines name.
+	xray *audit.XrayConfig
 }
 
 // lookup finds the inbound a log line names. sing-box prints the inbound's
 // type and tag; tags are unique within a process, so the pair settles it.
+// xray prints only the tag, and typ is empty.
 func (s *logSource) lookup(typ, tag string) *auditNode {
 	for _, n := range s.nodes {
-		if n.tag == tag && n.typ == typ {
+		if n.tag == tag && (typ == "" || n.typ == typ) {
 			return n
 		}
 	}
 	return nil
+}
+
+// feed parses the lines read from the log into the connections they
+// complete. xray's own API traffic, which panels poll every few seconds, is
+// left out.
+func (s *logSource) feed(lines []string, now time.Time) []audit.Conn {
+	if s.xray == nil {
+		return feedLines(s.corr, lines, now)
+	}
+	var conns []audit.Conn
+	for _, line := range lines {
+		c, ok := audit.ParseXrayLine(line)
+		if !ok || (s.xray.APITag != "" && c.Outbound == s.xray.APITag) {
+			continue
+		}
+		c.At = now
+		conns = append(conns, c)
+	}
+	return conns
 }
 
 // auditNode is one inbound found running on a machine.
@@ -138,9 +161,44 @@ func (a *connAudit) machine(id int64) *machineAudit {
 	return m
 }
 
-// TrafficAudit returns one page of the live audit list.
-func (s *Service) TrafficAudit(page, size int, f audit.Filter) ([]audit.Record, int) {
-	return s.audit.ring.Page(page, size, f)
+// TrafficAudit returns one page of the live audit list, each client placed
+// the way the online view places it.
+func (s *Service) TrafficAudit(ctx context.Context, page, size int, f audit.Filter) ([]audit.Record, int) {
+	items, total := s.audit.ring.Page(page, size, f)
+	s.placeClients(ctx, items)
+	return items, total
+}
+
+// placeClients says where each record's client is: a city and network for
+// an address on the internet, or what stands in for the client otherwise.
+func (s *Service) placeClients(ctx context.Context, items []audit.Record) {
+	if len(items) == 0 || s.online == nil {
+		return
+	}
+	nodes, err := s.store.ListNodes(ctx)
+	if err != nil {
+		s.log.Debug("list machines to place audit clients", "error", err)
+		return
+	}
+	machines := s.machineAddrs(ctx, nodes)
+	for i := range items {
+		r := &items[i]
+		addr, err := netip.ParseAddr(r.ClientIP)
+		if err != nil {
+			continue
+		}
+		switch n := machines[addr]; {
+		case addr.IsLoopback():
+			r.ClientWhere = "本机转发"
+		case n != nil:
+			r.ClientWhere = "自己的机器 " + n.Name
+		case behindGateway(addr):
+			r.ClientWhere = "NAT 网关"
+		case s.geo != nil:
+			loc := s.geo.Lookup(addr)
+			r.ClientWhere, r.ClientISP = loc.Region, loc.ISP
+		}
+	}
 }
 
 // TrafficAuditMachines names the machines being audited, in panel order.
@@ -150,8 +208,8 @@ func (s *Service) TrafficAuditMachines() []string {
 	return slices.Clone(s.audit.names)
 }
 
-// CollectConnAudit reads every online machine once: which sing-box inbounds
-// it runs and what their logs gained since the last read.
+// CollectConnAudit reads every online machine once: which sing-box and xray
+// inbounds it runs and what their logs gained since the last read.
 func (s *Service) CollectConnAudit(ctx context.Context) error {
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
@@ -300,9 +358,11 @@ func (s *Service) runAudit(ctx context.Context, node *model.Node, cmd string) (s
 	return res.Stdout, nil
 }
 
-// discoverScript lists the machine's sing-box processes with what decides
-// their nodes and their log: working directory, cgroup, stderr, executable,
-// and every config file each loads, in the order sing-box loads them.
+// discoverScript lists the machine's sing-box and xray processes with what
+// decides their nodes and their log: working directory, cgroup, stderr,
+// executable, and every config file each loads, in the order it loads them.
+// 3x-ui runs xray as bin/xray-linux-<arch>, and xray names its config with
+// Go-style flags; matching on "$kind$a" keeps the two flag sets apart.
 //
 // Processes are found by /proc/*/comm rather than pgrep: busybox's pgrep -x
 // matches nothing on some Alpine machines. The name is read with the read
@@ -315,9 +375,11 @@ cfgdir() { d=$1; case "$d" in /*) ;; *) d="$cwd/$d";; esac
 echo "$M CFGDIR $d"; for p in "$d"/*.json; do [ -f "$p" ] && cfgfile d "$p"; done; }
 for proc in /proc/[0-9]*; do
 comm=; { read -r comm < "$proc/comm"; } 2>/dev/null
-[ "$comm" = sing-box ] && [ -r "$proc/cmdline" ] || continue
+case "$comm" in sing-box) kind=;; xray|xray-linux-*) kind=xray;; *) continue;; esac
+[ -r "$proc/cmdline" ] || continue
 cwd=$(readlink "$proc/cwd" 2>/dev/null)
 echo "$M PROC ${proc#/proc/}"
+[ -n "$kind" ] && echo "$M KIND $kind"
 echo "$M CWD $cwd"
 echo "$M EXE $(readlink "$proc/exe" 2>/dev/null)"
 sed "s/^/$M CG /" "$proc/cgroup" 2>/dev/null
@@ -328,11 +390,11 @@ case "$want" in
 c) cfgfile c "$a"; want=; any=1; continue;;
 C) cfgdir "$a"; want=; any=1; continue;;
 esac
-case "$a" in
--c|--config) want=c;;
--C|--config-directory) want=C;;
---config=*) cfgfile c "${a#*=}"; any=1;;
---config-directory=*) cfgdir "${a#*=}"; any=1;;
+case "$kind$a" in
+-c|--config|xray-c|xray-config|xray--config) want=c;;
+-C|--config-directory|xray-confdir|xray--confdir) want=C;;
+-c=*|--config=*|xray-c=*|xray-config=*|xray--config=*) cfgfile c "${a#*=}"; any=1;;
+-C=*|--config-directory=*|xray-confdir=*|xray--confdir=*) cfgdir "${a#*=}"; any=1;;
 esac
 done
 [ -n "$any" ] || cfgfile c config.json; }
@@ -388,8 +450,9 @@ func fileReadScript(cur *fileCursor, truncatable bool) string {
 	return b.String()
 }
 
-// procReport is one sing-box process as the discovery script saw it.
+// procReport is one sing-box or xray process as the discovery script saw it.
 type procReport struct {
+	kind     string // agentproto.KindXray, or "" for sing-box
 	pid      string
 	cwd      string
 	exe      string
@@ -472,6 +535,8 @@ func parseAuditOutput(out string) *auditOutput {
 			}
 			if proc != nil {
 				switch verb {
+				case "KIND":
+					proc.kind = strings.TrimSpace(arg)
 				case "CWD":
 					proc.cwd = arg
 				case "EXE":
@@ -543,7 +608,9 @@ func parseAuditOutput(out string) *auditOutput {
 // procLog is where a process's connection lines can be read, or why they
 // cannot.
 type procLog struct {
-	cfg  audit.Config
+	cfg audit.Config
+	// xray is set for an xray process.
+	xray *audit.XrayConfig
 	id   string // "" when unreadable
 	path string
 	unit string
@@ -560,6 +627,9 @@ type procLog struct {
 func resolveLog(p *procReport) procLog {
 	if len(p.missing) > 0 {
 		return procLog{detail: "读不到配置文件 " + strings.Join(p.missing, "、")}
+	}
+	if p.kind == agentproto.KindXray {
+		return resolveXrayLog(p)
 	}
 	cfg, err := audit.MergeConfigs(p.configs)
 	if err != nil {
@@ -585,6 +655,37 @@ func resolveLog(p *procReport) procLog {
 		l.id, l.detail = "u:"+l.unit, "journald（"+l.unit+"）"
 	default:
 		l.detail = "日志输出到 " + cmp.Or(p.stderr, "终端") + "，读不到"
+	}
+	return l
+}
+
+// resolveXrayLog finds an xray process's access log. The panel never edits
+// an xray config, so a disabled access log is only reported.
+func resolveXrayLog(p *procReport) procLog {
+	x, err := audit.MergeXrayConfigs(p.configs)
+	if err != nil {
+		return procLog{detail: "xray 配置解析失败：" + err.Error()}
+	}
+	l := procLog{cfg: audit.Config{Inbounds: x.Inbounds}, xray: &x}
+	switch {
+	case !x.AccessLogged():
+		l.detail = "xray 关掉了访问日志（log.access 是 none），看不到连接"
+	case x.Access != "":
+		l.path = x.Access
+		if !path.IsAbs(l.path) {
+			l.path = path.Join(p.cwd, l.path)
+		}
+		l.id, l.detail = "f:"+l.path, "访问日志 "+l.path
+	case p.stderrOK:
+		// Without a file named, the access log goes to standard output, which
+		// a service manager sends where it sends standard error.
+		l.path = p.stderr
+		l.id, l.detail = "f:"+l.path, "日志文件 "+l.path
+	case serviceUnit(p.cgroup) != "":
+		l.unit = serviceUnit(p.cgroup)
+		l.id, l.detail = "u:"+l.unit, "journald（"+l.unit+"）"
+	default:
+		l.detail = "访问日志输出到终端，读不到"
 	}
 	return l
 }
@@ -692,6 +793,7 @@ func (a *connAudit) rediscover(node *model.Node, m *machineAudit, procs []*procR
 				src = &logSource{id: l.id, path: l.path, unit: l.unit, corr: audit.NewCorrelator()}
 			}
 			src.truncatable = user != nil && strings.HasPrefix(l.path, managedLogDir)
+			src.xray = l.xray
 			src.nodes = nil
 			sources[l.id] = src
 		}
@@ -749,9 +851,16 @@ func isUDPOverTCP(target string) bool {
 	return false
 }
 
-// nodeRecord is the list row for a connection a machine's sing-box served.
+// nodeRecord is the list row for a connection a machine's sing-box or xray
+// served.
 func nodeRecord(node *model.Node, src *logSource, conn audit.Conn) audit.Record {
-	rec := audit.Record{At: conn.At, Machine: node.Name, Target: conn.To}
+	rec := audit.Record{At: conn.At, Machine: node.Name, Target: conn.To, Client: conn.User}
+	if from, err := netip.ParseAddrPort(conn.From); err == nil {
+		rec.ClientIP = from.Addr().Unmap().String()
+	}
+	if src.xray != nil {
+		rec.Blocked = src.xray.Blackholes[conn.Outbound]
+	}
 	if n := src.lookup(conn.InboundType, conn.Inbound); n != nil {
 		rec.Node, rec.Name, rec.Port, rec.Protocol = n.key, n.name, n.port, n.protocol
 	} else {
@@ -780,7 +889,7 @@ func readFile(src *logSource, chunk *fileChunk) []audit.Conn {
 	consumed := strings.LastIndexByte(chunk.data, '\n') + 1
 	cur.inode, cur.offset = chunk.inode, base+int64(consumed)
 	cur.truncate = src.truncatable && cur.offset == chunk.size && chunk.size > connAuditTruncateAt
-	return feedLines(src.corr, strings.Split(chunk.data[:consumed], "\n"), time.Now())
+	return src.feed(strings.Split(chunk.data[:consumed], "\n"), time.Now())
 }
 
 // readJournal advances a journal cursor. A unit read for the first time, or a
@@ -797,7 +906,7 @@ func readJournal(src *logSource, chunk *journalChunk) []audit.Conn {
 	if fresh {
 		return nil
 	}
-	return feedLines(src.corr, chunk.lines, time.Now())
+	return src.feed(chunk.lines, time.Now())
 }
 
 func feedLines(c *audit.Correlator, lines []string, now time.Time) []audit.Conn {

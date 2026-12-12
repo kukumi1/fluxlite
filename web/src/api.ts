@@ -340,6 +340,15 @@ export interface TrafficAuditRecord {
   port?: number;
   protocol?: string;
   target: string;
+  /** 节点里的用户名（x-ui 的 email、sing-box 的用户名）；入站没分用户时为空。 */
+  client?: string;
+  /** 节点看到的来源地址。 */
+  client_ip?: string;
+  /** 来源在哪：城市，或「自己的机器 X」「NAT 网关」「本机转发」。 */
+  client_where?: string;
+  client_isp?: string;
+  /** 被节点的路由规则拦下了。 */
+  blocked?: boolean;
   count: number;
 }
 

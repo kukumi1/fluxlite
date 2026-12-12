@@ -1,7 +1,7 @@
 // Package agentaudit is the agent's side of the traffic audit: it does on the
 // node what the panel's audit shell script does over SSH — find the sing-box
-// processes with their configs and logs, and read those logs from the panel's
-// cursors — without spawning a process per step. Its output is the same facts
+// and xray processes with their configs and logs, and read those logs from
+// the panel's cursors — without spawning a process per step. Its output is the same facts
 // the script prints; the panel parses and keeps state for both alike.
 package agentaudit
 
@@ -71,16 +71,32 @@ func (r *Reader) discover(configLimit int) []agentproto.AuditProc {
 		}
 		dir := filepath.Join(r.ProcDir, e.Name())
 		comm, err := os.ReadFile(filepath.Join(dir, "comm"))
-		if err != nil || strings.TrimSpace(string(comm)) != "sing-box" {
+		if err != nil {
+			continue
+		}
+		kind, ok := processKind(strings.TrimSpace(string(comm)))
+		if !ok {
 			continue
 		}
 		cmdline, err := os.ReadFile(filepath.Join(dir, "cmdline"))
 		if err != nil {
 			continue
 		}
-		procs = append(procs, inspect(dir, e.Name(), cmdline, configLimit))
+		procs = append(procs, inspect(dir, e.Name(), kind, cmdline, configLimit))
 	}
 	return procs
+}
+
+// processKind tells the audited cores apart by process name. 3x-ui runs xray
+// as bin/xray-linux-<arch>, which the kernel's 15-byte comm cuts short.
+func processKind(comm string) (string, bool) {
+	switch {
+	case comm == "sing-box":
+		return "", true
+	case comm == "xray", strings.HasPrefix(comm, "xray-linux-"):
+		return agentproto.KindXray, true
+	}
+	return "", false
 }
 
 func isPID(name string) bool {
@@ -95,8 +111,8 @@ func isPID(name string) bool {
 	return true
 }
 
-func inspect(dir, pid string, cmdline []byte, configLimit int) agentproto.AuditProc {
-	p := agentproto.AuditProc{PID: pid}
+func inspect(dir, pid, kind string, cmdline []byte, configLimit int) agentproto.AuditProc {
+	p := agentproto.AuditProc{Kind: kind, PID: pid}
 	p.Cwd, _ = os.Readlink(filepath.Join(dir, "cwd"))
 	p.Exe, _ = os.Readlink(filepath.Join(dir, "exe"))
 	if cg, err := os.ReadFile(filepath.Join(dir, "cgroup")); err == nil {
@@ -128,31 +144,45 @@ func inspect(dir, pid string, cmdline []byte, configLimit int) agentproto.AuditP
 		}
 	}
 
+	fileFlag, dirFlag := configFlags(kind)
 	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
 	named := false
 	for i := 0; i < len(args); i++ {
-		a := args[i]
+		flag, value, inline := strings.Cut(args[i], "=")
+		if !inline && i+1 < len(args) {
+			value = args[i+1]
+		}
+		if value == "" {
+			continue
+		}
 		switch {
-		case (a == "-c" || a == "--config") && i+1 < len(args):
+		case fileFlag[flag]:
+			file(false, value)
+		case dirFlag[flag]:
+			directory(value)
+		default:
+			continue
+		}
+		named = true
+		if !inline {
 			i++
-			file(false, args[i])
-			named = true
-		case (a == "-C" || a == "--config-directory") && i+1 < len(args):
-			i++
-			directory(args[i])
-			named = true
-		case strings.HasPrefix(a, "--config="):
-			file(false, strings.TrimPrefix(a, "--config="))
-			named = true
-		case strings.HasPrefix(a, "--config-directory="):
-			directory(strings.TrimPrefix(a, "--config-directory="))
-			named = true
 		}
 	}
 	if !named {
 		file(false, "config.json")
 	}
 	return p
+}
+
+// configFlags are the flags naming a process's config files and directories.
+// Go's flag package, which xray uses, takes one dash or two alike.
+func configFlags(kind string) (files, dirs map[string]bool) {
+	if kind == agentproto.KindXray {
+		return map[string]bool{"-c": true, "-config": true, "--config": true},
+			map[string]bool{"-confdir": true, "--confdir": true}
+	}
+	return map[string]bool{"-c": true, "--config": true},
+		map[string]bool{"-C": true, "--config-directory": true}
 }
 
 // resolve makes a command-line path absolute the way the process saw it:

@@ -1004,7 +1004,7 @@
 .audit-minute::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
 .audit-row {
   display: grid;
-  grid-template-columns: 40px 32px minmax(0, 1fr) minmax(170px, 0.55fr);
+  grid-template-columns: 40px 32px minmax(0, 1fr) minmax(150px, 0.45fr) minmax(170px, 0.55fr);
   align-items: center;
   gap: 12px;
   padding: 7px 10px;
@@ -1024,6 +1024,12 @@
 .audit-target strong { overflow: hidden; font-family: var(--font-mono); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .audit-port { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--muted-foreground); }
 .audit-count { flex: none; margin-left: 8px; padding: 0 8px; border-radius: 999px; background: var(--ink); color: var(--signal); font-family: var(--font-mono); font-size: 11px; }
+.audit-blocked { flex: none; margin-left: 8px; padding: 0 8px; border-radius: 999px; background: color-mix(in oklch, var(--err) 14%, transparent); color: var(--err); font-size: 11px; font-weight: 500; }
+.audit-client { display: grid; min-width: 0; line-height: 1.35; }
+.audit-client b, .audit-client code { overflow: hidden; font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.audit-client code { font-family: var(--font-mono); font-weight: 500; }
+.audit-client small { overflow: hidden; font-size: 11px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+.audit-client small:empty { display: none; }
 .audit-node { display: grid; justify-items: end; min-width: 0; text-align: right; }
 .audit-node-name { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 10px 2px 6px; border-radius: 999px; background: var(--muted); font-size: 12.5px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .audit-node-name .chip-flag { margin-left: 0; }
@@ -1032,7 +1038,7 @@
 
 @media (max-width: 760px) {
   .audit-row { grid-template-columns: 34px 28px minmax(0, 1fr); row-gap: 4px; }
-  .audit-node { grid-column: 3; justify-items: start; text-align: left; }
+  .audit-client, .audit-node { grid-column: 3; justify-items: start; text-align: left; }
   .audit-site { width: 28px; height: 28px; font-size: 12px; }
   .audit-bar { justify-content: center; }
 }

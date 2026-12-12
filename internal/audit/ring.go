@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-// Record is one connection a node served: which node, and where it went.
+// Record is one connection a node served: who connected, through which node,
+// and where it went.
 type Record struct {
 	ID uint64    `json:"id"`
 	At time.Time `json:"at"`
@@ -19,11 +20,21 @@ type Record struct {
 	Port     int    `json:"port,omitempty"`
 	Protocol string `json:"protocol,omitempty"`
 	Target   string `json:"target"`
-	Count    int    `json:"count"`
+	// Client is the user the node knows the connection by, when its users
+	// are named; ClientIP is the address it came from, as the node saw it.
+	Client   string `json:"client,omitempty"`
+	ClientIP string `json:"client_ip,omitempty"`
+	// ClientWhere and ClientISP place ClientIP for the page. They are filled
+	// in when a page is read, never kept on the list.
+	ClientWhere string `json:"client_where,omitempty"`
+	ClientISP   string `json:"client_isp,omitempty"`
+	// Blocked marks a connection the node's routing dropped.
+	Blocked bool `json:"blocked,omitempty"`
+	Count   int  `json:"count"`
 }
 
 func (r *Record) sameVisit(o *Record) bool {
-	return r.Node == o.Node && r.Target == o.Target
+	return r.Node == o.Node && r.Target == o.Target && r.Client == o.Client && r.ClientIP == o.ClientIP && r.Blocked == o.Blocked
 }
 
 // Capacity is how many records the panel keeps. Nothing is persisted: the list
@@ -97,7 +108,7 @@ func (f Filter) match(r *Record) bool {
 	if q == "" {
 		return true
 	}
-	for _, s := range []string{r.Name, r.Machine, r.Protocol, r.Target} {
+	for _, s := range []string{r.Name, r.Machine, r.Protocol, r.Target, r.Client, r.ClientIP} {
 		if strings.Contains(strings.ToLower(s), q) {
 			return true
 		}

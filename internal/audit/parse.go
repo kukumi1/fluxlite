@@ -104,7 +104,9 @@ type Conn struct {
 	User        string
 	Inbound     string
 	InboundType string
-	Packet      bool
+	// Outbound is where xray sent the connection. sing-box does not say.
+	Outbound string
+	Packet   bool
 }
 
 // pendingTTL bounds how long a "from" waits for its "to". sing-box writes the

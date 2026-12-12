@@ -199,3 +199,26 @@ func TestRingUntilFreezesTheList(t *testing.T) {
 		t.Errorf("暂停后新来的记录不该出现: %d %+v", total, got)
 	}
 }
+
+// 同一节点同一目标，换了个人或被拦下就是另一条记录，不能合并成 ×2。
+func TestRingKeepsDifferentClientsApart(t *testing.T) {
+	r := NewRing()
+	at := time.Now()
+	r.Add(Record{At: at, Node: "n", Target: "chatgpt.com:443", Client: "鱿鱼", ClientIP: "198.51.100.7"})
+	r.Add(Record{At: at, Node: "n", Target: "chatgpt.com:443", Client: "renyuanxing", ClientIP: "198.51.100.8"})
+	r.Add(Record{At: at, Node: "n", Target: "chatgpt.com:443", Client: "鱿鱼", ClientIP: "198.51.100.7", Blocked: true})
+	r.Add(Record{At: at, Node: "n", Target: "chatgpt.com:443", Client: "鱿鱼", ClientIP: "198.51.100.7"})
+	got, total := r.Page(1, 10, Filter{})
+	if total != 3 {
+		t.Fatalf("records = %+v", got)
+	}
+	if got[0].Client != "鱿鱼" || got[0].Blocked || got[0].Count != 2 {
+		t.Fatalf("same client again must merge: %+v", got[0])
+	}
+	if hits, _ := r.Page(1, 10, Filter{Query: "renyuan"}); len(hits) != 1 {
+		t.Fatalf("search by client = %+v", hits)
+	}
+	if hits, _ := r.Page(1, 10, Filter{Query: "198.51.100.8"}); len(hits) != 1 {
+		t.Fatalf("search by client IP = %+v", hits)
+	}
+}

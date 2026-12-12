@@ -184,7 +184,13 @@ type AuditReport struct {
 }
 
 // AuditProc is one running sing-box process.
+// KindXray marks an xray process in an audit report.
+const KindXray = "xray"
+
 type AuditProc struct {
+	// Kind is KindXray for an xray process; empty is sing-box, which is all
+	// agents before xray knew to report.
+	Kind   string   `json:"kind,omitempty"`
 	PID    string   `json:"pid"`
 	Cwd    string   `json:"cwd"`
 	Exe    string   `json:"exe"`

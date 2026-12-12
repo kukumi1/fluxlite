@@ -147,7 +147,7 @@ function AuditFeed({ switcher }: { switcher: ReactNode }) {
       <PageHeader
         title="流量审计"
         titleAside={switcher}
-        desc={`每台机器上的每个节点访问了什么。只保留最近 ${data?.capacity ?? 1000} 条，面板重启后从头开始。`}
+        desc={`谁通过哪个节点访问了什么。只保留最近 ${data?.capacity ?? 1000} 条，面板重启后从头开始。`}
         actions={
           <>
             <span className={`live-pill${paused ? " paused" : ""}`} role="status">
@@ -177,8 +177,8 @@ function AuditFeed({ switcher }: { switcher: ReactNode }) {
           setQuery(value);
           setPage(1);
         }}
-        searchLabel="搜索网址或节点"
-        placeholder="搜索网址或节点…"
+        searchLabel="搜索网址、节点、用户或 IP"
+        placeholder="搜索网址、节点、用户或 IP…"
         filterLabel="按机器筛选"
         filter={machine}
         onFilter={(value) => {
@@ -265,6 +265,18 @@ function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (
   );
 }
 
+/** 谁连的：有用户名先写用户名，下面一行是来源地址和它在哪。 */
+function AuditClient({ record: r }: { record: TrafficAuditRecord }) {
+  const where = [r.client_where, r.client_isp].filter(Boolean).join(" · ");
+  if (!r.client && !r.client_ip) return <span className="audit-client" />;
+  return (
+    <span className="audit-client" title={[r.client, r.client_ip, where].filter(Boolean).join("\n")}>
+      {r.client ? <b>{r.client}</b> : <code>{r.client_ip}</code>}
+      <small>{r.client ? [r.client_ip, where].filter(Boolean).join(" · ") : where}</small>
+    </span>
+  );
+}
+
 function AuditRow({ record: r, at, fresh }: { record: TrafficAuditRecord; at: Date; fresh: boolean }) {
   const [host, port] = splitTarget(r.target);
   const site = siteOf(host);
@@ -278,8 +290,10 @@ function AuditRow({ record: r, at, fresh }: { record: TrafficAuditRecord; at: Da
       <span className="audit-target">
         <strong>{host}</strong>
         {port && <span className="audit-port">{port}</span>}
-        {r.count > 1 && <span className="audit-count" title={`同一节点连续访问了 ${r.count} 次`}>×{r.count}</span>}
+        {r.blocked && <span className="audit-blocked">已拦截</span>}
+        {r.count > 1 && <span className="audit-count" title={`同一个人在同一节点连续访问了 ${r.count} 次`}>×{r.count}</span>}
       </span>
+      <AuditClient record={r} />
       <span className="audit-node">
         <span className="audit-node-name">
           {code && <Flag code={code} className="chip-flag" />}

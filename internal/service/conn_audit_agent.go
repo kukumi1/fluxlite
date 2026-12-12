@@ -89,6 +89,7 @@ func outputFromReport(r *agentproto.AuditReport) *auditOutput {
 	}
 	for _, p := range r.Procs {
 		proc := &procReport{
+			kind:     p.Kind,
 			pid:      p.PID,
 			cwd:      p.Cwd,
 			exe:      p.Exe,

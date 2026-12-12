@@ -27,7 +27,7 @@ func (s *Server) handleTrafficAudit(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	until, _ := strconv.ParseUint(q.Get("until"), 10, 64)
-	items, total := s.svc.TrafficAudit(page, trafficAuditPageSize, audit.Filter{Machine: q.Get("machine"), Query: q.Get("q"), Until: until})
+	items, total := s.svc.TrafficAudit(r.Context(), page, trafficAuditPageSize, audit.Filter{Machine: q.Get("machine"), Query: q.Get("q"), Until: until})
 	writeJSON(w, http.StatusOK, trafficAuditPage{
 		Items: items, Page: page, PageSize: trafficAuditPageSize, Total: total, Capacity: audit.Capacity,
 		Machines: s.svc.TrafficAuditMachines(),

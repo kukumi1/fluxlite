@@ -95,10 +95,6 @@ export function OnlineClients({ online, switcher }: { online: OnlineIPs | null; 
           ))}
         </div>
       )}
-
-      <p className="online-foot">
-        直连节点的 IP 来自它的 sing-box 日志；经链路来的来自链路入口机的 agent，只看得到 TCP。同一个人经链路连到节点只算一次，记在节点上。面板里的机器转发了面板链路以外的连接时单独列出；NAT 机的机器商把来源改写成网关内网地址的，也单独列成「NAT 网关」。这两类都不算在线 IP。归属地来自 ip2region 离线库，只在面板服务器上查，仅供参考。
-      </p>
     </div>
   );
 }
@@ -112,12 +108,10 @@ function ClientRow({ client: c, now }: { client: OnlineClient; now: number }) {
         {c.machine ? (
           <span className="online-where" title="这台机器在替别人转发，但面板里没有对应的链路，所以看不到它背后真正的客户端">
             <span>自己的机器 {c.machine}</span>
-            <em>在中转，背后的人看不到</em>
           </span>
         ) : c.gateway ? (
           <span className="online-where" title="这台机器的机器商在网关上改写了来源地址，直连它的人都显示成这个内网地址，真实来源拿不到。走面板链路进来的人在入口那边看得到">
             <span>{c.gateway} 的 NAT 网关</span>
-            <em>来源被机器商改写，直连的人看不到</em>
           </span>
         ) : (
           <span className="online-where">

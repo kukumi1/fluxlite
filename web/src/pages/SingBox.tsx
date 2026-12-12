@@ -561,7 +561,6 @@ export function SingBox() {
           title={`在线 IP · ${onlineFor.name}`}
           peers={online.singbox[onlineFor.id] ?? []}
           windowSec={online.window_sec}
-          source="直接连这个节点的地址来自它的 sing-box 日志；标着「经 某链路」的来自那条链路的入口机，只看得到 TCP。"
           onClose={() => setOnlineFor(null)}
         />
       )}

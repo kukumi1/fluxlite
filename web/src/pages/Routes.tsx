@@ -748,7 +748,6 @@ export function Routes() {
           peers={online.routes[onlineFor.id]?.peers ?? []}
           state={online.routes[onlineFor.id]?.state}
           windowSec={online.window_sec}
-          source="这些是入口机 agent 读到的 TCP 连接，走 UDP 的客户端看不到。同一条链路上的多个人只能看到各自的 IP，分不出谁是谁。"
           onClose={() => setOnlineFor(null)}
         />
       )}

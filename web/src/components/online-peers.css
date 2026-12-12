@@ -51,10 +51,8 @@
 
 .online-relays { margin-top: 20px; }
 .online-relays h3 { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
-.online-relays h3 small { font-weight: 400; color: var(--muted-foreground); }
 .online-relays .online-ip { color: var(--muted-foreground); font-weight: 500; }
 
-.online-foot { margin: 16px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.6; }
 
 @media (max-width: 560px) {
   .online-row { grid-template-columns: minmax(0, 1fr) auto; }
@@ -90,7 +88,6 @@
 .online-use .chip-flag { width: 14px; height: 14px; margin-left: 0; flex: none; }
 .online-board-row.is-hop .online-ip { color: var(--muted-foreground); font-weight: 500; }
 .online-use.route-only { padding-left: 9px; color: var(--muted-foreground); border-style: dashed; }
-.online-management > .online-foot { margin-top: 4px; }
 
 @media (max-width: 720px) {
   .online-board { padding: 4px 16px; }

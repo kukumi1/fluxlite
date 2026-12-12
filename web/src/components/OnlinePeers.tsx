@@ -49,12 +49,10 @@ interface DialogProps {
   peers: OnlinePeer[];
   state?: EntryState;
   windowSec: number;
-  /** 底部一行：这些地址是从哪里看到的。 */
-  source: string;
   onClose: () => void;
 }
 
-export function OnlinePeersDialog({ title, peers, state, windowSec, source, onClose }: DialogProps) {
+export function OnlinePeersDialog({ title, peers, state, windowSec, onClose }: DialogProps) {
   const now = useNow(5000);
   const clients = peers.filter(isClient);
   const relays = peers.filter((p) => !isClient(p));
@@ -80,7 +78,7 @@ export function OnlinePeersDialog({ title, peers, state, windowSec, source, onCl
       {relays.length > 0 && (
         <section className="online-relays">
           <h3>
-            中转和网关<small>自己的机器中转过来的，或机器商 NAT 网关转进来的，不是客户端</small>
+            中转和网关
           </h3>
           <ul className="online-list" aria-label="中转和网关">
             {relays.map((p) => (
@@ -89,9 +87,6 @@ export function OnlinePeersDialog({ title, peers, state, windowSec, source, onCl
           </ul>
         </section>
       )}
-      <p className="online-foot">
-        {source}归属地来自 ip2region 离线库，只在面板服务器上查，仅供参考。这些地址只在面板内存里保留，不落库。
-      </p>
     </Modal>
   );
 }
@@ -105,10 +100,7 @@ function PeerRow({ peer: p, now }: { peer: OnlinePeer; now: number }) {
         {p.machine ? (
           <strong>{p.machine}</strong>
         ) : p.gateway ? (
-          <>
-            <strong>NAT 网关</strong>
-            <em>来源被机器商改写，看不到是谁</em>
-          </>
+          <strong>NAT 网关</strong>
         ) : (
           <>
             <span>{p.region || "未知位置"}</span>

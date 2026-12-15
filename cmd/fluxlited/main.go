@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -120,6 +121,8 @@ func run() error {
 		Logger:        logger,
 		Static:        static,
 		SecureCookies: !*insecure,
+		BridgeSecret:  strings.TrimSpace(os.Getenv("FLUXLITE_BRIDGE_SECRET")),
+		PublicURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("FLUXLITE_PUBLIC_URL")), "/"),
 	})
 
 	w := watcher.New(watcher.Config{

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check, ExternalLink, Info, KeyRound, Layers, Link2, ListChecks, Plus, RefreshCw, Rss, Trash2, Unplug, X, type LucideIcon } from "lucide-react";
-import { api, ApiError } from "../api";
+import { api, ApiError, getPublicOrigin } from "../api";
 import type { Subscription, SubscriptionCandidate, SubscriptionFormat, SubscriptionInput } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
@@ -259,7 +259,7 @@ function SubscriptionLink({ name, token, infoNodes, onInfoNodes, onClose }: {
   const [format, setFormat] = useState<SubscriptionFormat>("clash");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const url = subscriptionURL(window.location.origin, token, format);
+  const url = subscriptionURL(getPublicOrigin(), token, format);
   const importURL = subscriptionImportURL(format, url, name);
 
   async function toggleInfo(on: boolean) {

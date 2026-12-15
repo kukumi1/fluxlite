@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kukumi1/fluxlite/internal/service"
 )
@@ -37,7 +39,7 @@ func (s *Server) handleEnrollTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ticket, err := s.svc.CreateEnrollTicket(r.Context(), externalBaseURL(r), req)
+	ticket, err := s.svc.CreateEnrollTicket(r.Context(), s.externalBaseURL(r), req)
 	if err != nil {
 		writeError(w, statusForError(err), err.Error())
 		return
@@ -53,7 +55,7 @@ func (s *Server) handleReenrollTicket(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ticket, err := s.svc.CreateReenrollTicket(r.Context(), externalBaseURL(r), id)
+	ticket, err := s.svc.CreateReenrollTicket(r.Context(), s.externalBaseURL(r), id)
 	if err != nil {
 		writeError(w, statusForError(err), err.Error())
 		return
@@ -117,13 +119,26 @@ func (s *Server) handleEnrollReport(w http.ResponseWriter, r *http.Request) {
 		action = "enroll.reinstall_complete"
 	}
 	s.audit(r, action, outcome.Name, outcome.Detail)
+	if entry, ok := s.takeAutoAgentTicket(report.Token); ok {
+		// The installer may disconnect as soon as we return the verdict.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := s.svc.InstallAgent(ctx, entry.baseURL, outcome.NodeID); err != nil {
+				s.log.Warn("install agent after enrollment", "node_id", outcome.NodeID, "error", err)
+			}
+		}()
+	}
 	writeJSON(w, http.StatusOK, outcome)
 }
 
 // externalBaseURL reconstructs the address the operator's browser used, so the
 // generated command points back at a URL the new node can actually reach.
 // Behind a reverse proxy the scheme only survives in X-Forwarded-Proto.
-func externalBaseURL(r *http.Request) string {
+func (s *Server) externalBaseURL(r *http.Request) string {
+	if s.publicURL != "" {
+		return s.publicURL
+	}
 	scheme := "http"
 	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
 		scheme = strings.Split(proto, ",")[0]

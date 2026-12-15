@@ -427,6 +427,7 @@ export interface Enrollment {
 
 export interface Account {
   username: string;
+  public_url?: string;
   totp_enrolled: boolean;
   created_at: string;
   updated_at: string;
@@ -483,6 +484,28 @@ export function isTelegramMode(): boolean {
   return typeof window !== "undefined" && /^\/telegram\/?$/.test(window.location.pathname);
 }
 
+const embedded = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("embed") === "1";
+
+export function isEmbedMode(): boolean {
+  return embedded;
+}
+
+export function isSubpathMount(): boolean {
+  return typeof window !== "undefined" && (window.location.pathname === "/fl" || window.location.pathname.startsWith("/fl/"));
+}
+
+export function apiPrefix(): string {
+  return isSubpathMount() ? "/fl/api" : "/api";
+}
+
+// External clients and managed nodes need the public panel URL, even when
+// the browser reaches its API through a same-origin proxy.
+let cachedPublicOrigin = "";
+
+export function getPublicOrigin(): string {
+  return cachedPublicOrigin || window.location.origin;
+}
+
 export interface TelegramSettings {
   enabled: boolean;
   configured: boolean;
@@ -501,7 +524,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body) headers.set("Content-Type", "application/json");
   if (telegram && telegramToken) headers.set("Authorization", `Bearer ${telegramToken}`);
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${apiPrefix()}${path}`, {
     ...init,
     credentials: telegram ? "omit" : "same-origin",
     headers,
@@ -563,7 +586,12 @@ export const api = {
   login: (username: string, password: string, code: string) =>
     post<{ username: string }>("/login", { username, password, code }),
   logout: () => post<{ ok: boolean }>("/logout"),
-  me: () => request<Account>("/me"),
+  me: async () => {
+    const account = await request<Account>("/me");
+    const origin = account.public_url?.trim().replace(/\/+$/, "");
+    if (origin) cachedPublicOrigin = origin;
+    return account;
+  },
 
   changePassword: (current: string, next: string) =>
     post<{ ok: boolean }>("/password", { current, next }),
@@ -662,7 +690,7 @@ export const api = {
  */
 export function consoleSocketURL(nodeID: number): string {
   const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${window.location.host}/api/nodes/${nodeID}/console`;
+  return `${scheme}//${window.location.host}${apiPrefix()}/nodes/${nodeID}/console`;
 }
 
 export interface NodeInput {

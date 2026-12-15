@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
-import { isTelegramMode, type NodeMetrics } from "../api";
+import { apiPrefix, isTelegramMode, type NodeMetrics } from "../api";
 
 // 后台把 agent 的新读数、流量审计和在线 IP 的变化经 /api/events 推过来。整站共用一条
 // 连接：有页面订阅就开着，最后一个订阅的页面离开就关掉。断线由 EventSource
@@ -23,7 +23,7 @@ function setConnected(next: boolean) {
 }
 
 function open() {
-  const es = new EventSource("/api/events");
+  const es = new EventSource(`${apiPrefix()}/events`);
   source = es;
   es.onopen = () => setConnected(true);
   es.onerror = () => {

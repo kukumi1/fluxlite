@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   BellRing,
   LayoutDashboard,
@@ -16,7 +16,7 @@ import {
   Waypoints,
   Zap,
 } from "lucide-react";
-import { api, isTelegramMode } from "./api";
+import { api, isEmbedMode, isTelegramMode } from "./api";
 import { TelegramApp } from "./pages/TelegramApp";
 import type { Tone } from "./lib/region";
 import { SidebarPet } from "./components/SidebarPet";
@@ -57,16 +57,18 @@ const ADMIN_NAV = [
   { id: "audit", label: "审计日志", icon: ScrollText, tone: "lilac" },
 ] as const;
 
-// A link from elsewhere (the probe's public page) may name the page to open
-// with ?tab=; it is read once and taken off the address.
+function isTab(value: unknown): value is Tab {
+  return value === "account" || MAIN_NAV.some((item) => item.id === value) || ADMIN_NAV.some((item) => item.id === value);
+}
+
 function initialTab(): Tab {
-  const params = new URLSearchParams(window.location.search);
-  const wanted = params.get("tab");
-  if (wanted === null) return "dashboard";
-  params.delete("tab");
-  const rest = params.toString();
-  window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
-  return [...MAIN_NAV, ...ADMIN_NAV].find((item) => item.id === wanted)?.id ?? "dashboard";
+  const wanted = new URLSearchParams(window.location.search).get("tab");
+  return isTab(wanted) ? wanted : "dashboard";
+}
+
+function initialConsoleNode(): number | null {
+  const node = Number(new URLSearchParams(window.location.search).get("node"));
+  return Number.isSafeInteger(node) && node > 0 ? node : null;
 }
 
 export function App() {
@@ -80,12 +82,14 @@ export function App() {
 
 function Shell() {
   const [authState, setAuthState] = useState<AuthState>("checking");
+  const [ssoState, setSSOState] = useState<"waiting" | "checking" | "fallback">("waiting");
+  const sessionCheck = useRef(0);
   const [recovering, setRecovering] = useState(false);
   const [username, setUsername] = useState("");
   const [avatar, setAvatar] = useState("");
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [consoleNode, setConsoleNode] = useState<number | null>(null);
-  const { theme, toggle } = useTheme();
+  const [consoleNode, setConsoleNode] = useState(initialConsoleNode);
+  const { theme, setTheme, toggle } = useTheme();
   const [collapsed, setCollapsed] = useState(() => readPreference("fluxlite-sidebar-collapsed") === "true");
   const [mobileOpen, setMobileOpen] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -141,20 +145,69 @@ function Shell() {
   }
 
   async function checkSession() {
+    const sequence = ++sessionCheck.current;
     try {
       const me = await api.me();
+      if (sequence !== sessionCheck.current) return;
       setUsername(me.username);
       setAvatar(me.avatar);
+      setSSOState("waiting");
       setAuthState("in");
     } catch {
+      if (sequence !== sessionCheck.current) return;
+      setSSOState((state) => state === "checking" ? "fallback" : state);
       setAuthState("out");
     }
   }
 
   useEffect(() => {
+    // Consume the deep link only after both initializers have run. Keep the
+    // mount, theme, other query parameters and hash intact on refresh.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("tab")) {
+      url.searchParams.delete("tab");
+      url.searchParams.delete("node");
+      window.history.replaceState(window.history.state, "", url);
+    }
     void checkSession();
+    return () => { sessionCheck.current++; };
   }, []);
 
+  const onParentMessage = useEffectEvent((event: MessageEvent) => {
+    if (event.origin !== window.location.origin || event.source !== window.parent) return;
+    const { data } = event;
+    if (data?.type === "pulse:navigate") {
+      if (data.tab === "console" && Number.isSafeInteger(data.nodeId) && data.nodeId > 0) openConsole(data.nodeId);
+      else if (isTab(data.tab)) navigate(data.tab);
+    } else if (data?.type === "pulse:theme" && (data.theme === "light" || data.theme === "dark")) {
+      setTheme(data.theme);
+    } else if (data?.type === "pulse:sso-ready") {
+      if (authState === "out") setSSOState("checking");
+      void checkSession();
+    }
+  });
+
+  useEffect(() => {
+    if (!isEmbedMode()) return;
+    const receive = (event: MessageEvent) => onParentMessage(event);
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, []);
+
+  useEffect(() => {
+    if (isEmbedMode()) window.parent.postMessage({ type: "pulse:flux-tab", tab }, window.location.origin);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!isEmbedMode() || authState !== "out" || ssoState !== "waiting") return;
+    window.parent.postMessage({ type: "pulse:flux-need-sso" }, window.location.origin);
+    const timer = window.setTimeout(() => setSSOState("fallback"), 2500);
+    return () => window.clearTimeout(timer);
+  }, [authState, ssoState]);
+
+  if (isEmbedMode() && (authState === "checking" || (authState === "out" && ssoState !== "fallback"))) {
+    return <div className="login-wrap muted" role="status">正在同步管理台会话…</div>;
+  }
   if (authState === "checking") {
     return <div className="login-wrap muted">加载中…</div>;
   }
@@ -190,9 +243,9 @@ function Shell() {
   }
 
   return (
-    <div className={`app${collapsed ? " sidebar-collapsed" : ""}${mobileOpen ? " mobile-open" : ""}`}>
+    <div className={isEmbedMode() ? "app app-embedded" : `app${collapsed ? " sidebar-collapsed" : ""}${mobileOpen ? " mobile-open" : ""}`}>
       {mobileOpen && <button className="sidebar-scrim" aria-label="关闭导航" onClick={() => setMobileOpen(false)} />}
-      <aside ref={sidebarRef} className="sidebar" id="main-navigation" aria-label="主导航">
+      {!isEmbedMode() && <aside ref={sidebarRef} className="sidebar" id="main-navigation" aria-label="主导航">
         <div className="sidebar-head">
           <button className="nav-toggle" onClick={toggleSidebar} aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"} aria-expanded={!collapsed} aria-controls="main-navigation"><span /></button>
           <div className="brand">
@@ -236,10 +289,10 @@ function Shell() {
             </button>
           </div>
         </div>
-      </aside>
+      </aside>}
 
       <main className="main">
-        <header className="topbar">
+        {!isEmbedMode() && <header className="topbar">
           <div className="breadcrumb">
             <button className="icon-btn mobile-menu" onClick={() => setMobileOpen(true)} aria-label="打开导航" aria-expanded={mobileOpen} aria-controls="main-navigation"><Menu size={18} /></button>
             <span className="breadcrumb-root">{MAIN_NAV.some((item) => item.id === tab) ? "工作空间" : ADMIN_NAV.some((item) => item.id === tab) ? "管理" : "账号"}</span><ChevronRight size={14} className="breadcrumb-root" />
@@ -249,7 +302,7 @@ function Shell() {
             <button className="icon-btn" onClick={toggle} title={theme === "dark" ? "切换到亮色" : "切换到暗色"} aria-label={theme === "dark" ? "切换到亮色" : "切换到暗色"}>{theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}</button>
             <button className="topbar-profile" onClick={() => navigate("account")} title="个人中心">{avatar ? <img src={avatar} alt="" /> : <span>{username.slice(0, 1).toUpperCase()}</span>}<span className="topbar-username">{username}</span></button>
           </div>
-        </header>
+        </header>}
         <div className="main-inner">
           {tab === "dashboard" && <Dashboard onNavigate={navigate} />}
           {tab === "routes" && <Routes />}

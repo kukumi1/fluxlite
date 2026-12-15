@@ -1,10 +1,18 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { isEmbedMode } from "./api";
 import { readPreference, writePreference } from "./lib/preferences";
 
 export type Theme = "light" | "dark";
 const STORAGE_KEY = "fluxlite-theme";
 
 function storedTheme(): Theme | null {
+  if (isEmbedMode()) {
+    const requested = new URLSearchParams(window.location.search).get("theme");
+    if (requested === "light" || requested === "dark") return requested;
+    const parent = readPreference("pulse.theme");
+    if (parent === "light" || parent === "dark") return parent;
+    if (parent === "auto") return preferred();
+  }
   const saved = readPreference(STORAGE_KEY);
   return saved === "light" || saved === "dark" ? saved : null;
 }
@@ -24,6 +32,7 @@ export function applyStoredTheme() {
 
 export interface ThemeState {
   theme: Theme;
+  setTheme: (next: Theme) => void;
   toggle: () => void;
 }
 
@@ -35,11 +44,12 @@ export function useThemeState(): ThemeState {
 
   useEffect(() => {
     paintTheme(theme);
-    writePreference(STORAGE_KEY, theme);
+    if (!isEmbedMode()) writePreference(STORAGE_KEY, theme);
   }, [theme]);
 
   return {
     theme,
+    setTheme,
     toggle: () => setTheme((current) => current === "dark" ? "light" : "dark"),
   };
 }

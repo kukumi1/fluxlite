@@ -69,6 +69,19 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	return &u, nil
 }
 
+// FirstUser returns the original operator while its account exists.
+func (s *Store) FirstUser(ctx context.Context) (*User, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY id ASC LIMIT 1`)
+	u, err := scanUser(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scan first user: %w", err)
+	}
+	return u, nil
+}
+
 // UserByUsername looks up an account for login.
 func (s *Store) UserByUsername(ctx context.Context, username string) (*User, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = ?`, username)

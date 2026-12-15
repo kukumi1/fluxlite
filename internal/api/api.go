@@ -31,16 +31,22 @@ const auditWriteTimeout = 5 * time.Second
 type contextKey string
 
 const userContextKey contextKey = "user"
+const rawRemoteAddrKey contextKey = "rawRemoteAddr"
 
 // Server wires the API handlers together.
 type Server struct {
-	auth     *auth.Service
-	svc      *service.Service
-	log      *slog.Logger
-	static   http.Handler
-	secure   bool
-	limiter  *rateLimiter
-	telegram *telegramState
+	auth         *auth.Service
+	svc          *service.Service
+	log          *slog.Logger
+	static       http.Handler
+	secure       bool
+	limiter      *rateLimiter
+	telegram     *telegramState
+	bridgeSecret string
+	publicURL    string
+
+	autoAgentMu      sync.Mutex
+	autoAgentTickets map[string]autoAgentEntry
 }
 
 // Config configures the HTTP server.
@@ -52,17 +58,23 @@ type Config struct {
 	// SecureCookies marks session cookies Secure. It is on whenever the panel
 	// is reached over HTTPS, which is the supported deployment.
 	SecureCookies bool
+	// BridgeSecret enables signed requests from the local management panel.
+	BridgeSecret string
+	// PublicURL overrides the request origin for links used outside the panel.
+	PublicURL string
 }
 
 func NewServer(cfg Config) *Server {
 	return &Server{
-		auth:     cfg.Auth,
-		svc:      cfg.Service,
-		log:      cfg.Logger,
-		static:   cfg.Static,
-		secure:   cfg.SecureCookies,
-		limiter:  newRateLimiter(10, time.Minute),
-		telegram: newTelegramState(cfg.Service),
+		auth:         cfg.Auth,
+		svc:          cfg.Service,
+		log:          cfg.Logger,
+		static:       cfg.Static,
+		secure:       cfg.SecureCookies,
+		limiter:      newRateLimiter(10, time.Minute),
+		telegram:     newTelegramState(cfg.Service),
+		bridgeSecret: cfg.BridgeSecret,
+		publicURL:    cfg.PublicURL,
 	}
 }
 
@@ -74,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) panelHandler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
+	r.Use(saveRawRemoteAddr)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeaders)
@@ -87,6 +100,10 @@ func (s *Server) panelHandler() http.Handler {
 		r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, r.Method+" is not allowed on "+r.URL.Path)
 		})
+
+		if s.bridgeSecret != "" {
+			r.Route("/internal", s.registerBridge)
+		}
 
 		r.With(s.recoveryNoStore, s.rateLimit).Post("/telegram/auth", s.handleTelegramAuth)
 		r.With(s.recoveryNoStore, s.requireAuth).Get("/telegram/machine-draft", s.handleTelegramMachineDraft)
@@ -204,9 +221,30 @@ func (s *Server) panelHandler() http.Handler {
 	r.Get("/uninstall.sh", s.handleUninstallScript)
 
 	if s.static != nil {
+		// The Mini App also accepts /telegram/ where relative asset URLs
+		// resolve one directory deeper than on /telegram.
+		r.Handle("/telegram/assets/*", http.StripPrefix("/telegram", s.static))
 		r.NotFound(s.static.ServeHTTP)
 	}
 	return r
+}
+
+// RealIP rewrites RemoteAddr for logging and rate limiting. Only the socket
+// peer can establish that a request came through a local connection.
+func saveRawRemoteAddr(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), rawRemoteAddrKey, r.RemoteAddr)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func isRawLoopback(r *http.Request) bool {
+	addr, _ := r.Context().Value(rawRemoteAddrKey).(string)
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	return net.ParseIP(host).IsLoopback()
 }
 
 // securityHeaders sets defensive headers on every response. The CSP is strict
@@ -215,10 +253,14 @@ func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
+		frame, ancestors := "DENY", "'none'"
+		if isRawLoopback(r) && r.Header.Get("X-Pulse-Embed") == "1" {
+			frame, ancestors = "SAMEORIGIN", "'self'"
+		}
+		h.Set("X-Frame-Options", frame)
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors "+ancestors)
 		if r.URL.Path == "/telegram" || r.URL.Path == "/telegram/" {
 			h.Del("X-Frame-Options")
 			h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors https://web.telegram.org https://*.telegram.org")
@@ -350,6 +392,9 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 // when the write itself errors.
 func (s *Server) audit(r *http.Request, action, target, detail string) {
 	actor := "anonymous"
+	if r.Context().Value(bridgeActorKey) == true {
+		actor = "pulse"
+	}
 	if u := userFrom(r.Context()); u != nil {
 		actor = u.Username
 	}

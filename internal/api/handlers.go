@@ -106,6 +106,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username":      u.Username,
+		"public_url":    s.externalBaseURL(r),
 		"totp_enrolled": u.TOTPEnrolled,
 		"created_at":    u.CreatedAt,
 		"updated_at":    u.UpdatedAt,

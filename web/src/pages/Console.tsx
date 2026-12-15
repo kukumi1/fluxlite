@@ -40,7 +40,7 @@ export function Console({ initialNode }: { initialNode?: number | null }) {
 
   const handles = useRef(new Map<string, TerminalHandle>());
   const counter = useRef(0);
-  const openedInitial = useRef(false);
+  const openedInitial = useRef<number | null>(null);
 
   const fail = (err: unknown) => setError(err instanceof ApiError ? err.message : "请求失败");
 
@@ -63,12 +63,11 @@ export function Console({ initialNode }: { initialNode?: number | null }) {
       .catch(fail);
   }, [unlocked]);
 
-  // 从节点页点「终端」进来时直接开好那台。要等节点列表到位才知道它叫什么，
-  // 也要等解锁通过，所以放在这里而不是挂载时。
+  // 父后台可以在终端页内切换机器，保留已打开的标签。等节点列表和解锁都就绪再打开。
   useEffect(() => {
-    if (openedInitial.current) return;
+    if (openedInitial.current === initialNode) return;
     if (!initialNode || !unlocked || nodes.length === 0) return;
-    openedInitial.current = true;
+    openedInitial.current = initialNode;
     openTab(initialNode);
     setPicked(initialNode);
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -46,7 +46,7 @@ func (s *Server) handleInstallAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.svc.InstallAgent(r.Context(), externalBaseURL(r), id)
+	result, err := s.svc.InstallAgent(r.Context(), s.externalBaseURL(r), id)
 	if err != nil {
 		writeError(w, statusForError(err), err.Error())
 		return

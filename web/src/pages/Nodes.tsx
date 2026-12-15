@@ -5,6 +5,7 @@ import {
   ApiError,
   DEFAULT_PORT_END,
   DEFAULT_PORT_START,
+  getPublicOrigin,
   type Node,
   type NodeAgent,
   type NodeInput,
@@ -139,10 +140,9 @@ function ratioText(used: number | null, total: number | null) {
   return `${formatBytes(used)} / ${formatBytes(total)}`;
 }
 
-// uninstallCommand points the node at this panel. The browser is already
-// talking to the right origin, so there is nothing to configure.
 function uninstallCommand(): string {
-  return `curl -fsSL ${window.location.origin}/uninstall.sh | sh`;
+  const url = `${getPublicOrigin()}/uninstall.sh`.replaceAll("'", "'\\''");
+  return `curl -fsSL '${url}' | sh`;
 }
 
 export function Nodes({ onOpenConsole, telegram = false, initialCreateInput, onCreateDraftConsumed }: { onOpenConsole?: (nodeID: number) => void; telegram?: boolean; initialCreateInput?: NodeInput; onCreateDraftConsumed?: () => void }) {

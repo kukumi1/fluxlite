@@ -126,6 +126,24 @@ func (s *Store) ListNodes(ctx context.Context) ([]*model.Node, error) {
 	return out, rows.Err()
 }
 
+// RenameNode changes the display name without writing back a potentially
+// stale snapshot of the node's credentials or probe results.
+func (s *Store) RenameNode(ctx context.Context, id int64, name string) error {
+	name = strings.TrimSpace(name)
+	if err := model.ValidateDisplayName(name); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE nodes SET name = ?, updated_at = ? WHERE id = ?`, name, time.Now().UTC(), id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("node name %q %w", name, ErrConflict)
+		}
+		return fmt.Errorf("rename node: %w", err)
+	}
+	return checkAffected(res, "node", id)
+}
+
 // UpdateNode persists mutable fields of an existing node.
 func (s *Store) UpdateNode(ctx context.Context, n *model.Node) error {
 	if err := n.Validate(); err != nil {

@@ -54,6 +54,10 @@ func (s *Server) telegramBound(r *http.Request) bool {
 	if s.telegram.load(r.Context()) != nil {
 		return false
 	}
-	cfg := s.telegram.cfg
-	return cfg.Enabled && cfg.Token != "" && cfg.BoundUserID > 0
+	return s.telegram.cfg.canNotify()
+}
+
+// Negative chat IDs are valid notification destinations, never Mini App identities.
+func (cfg telegramConfig) canNotify() bool {
+	return cfg.Enabled && cfg.Token != "" && cfg.BoundUserID != 0
 }

@@ -1225,6 +1225,63 @@
 /* Five figures share one row on a laptop screen; they wrap only below. */
 .stat-strip { column-gap: clamp(16px, 2vw, 48px); }
 
+html[data-pulse-embed="1"] .stat-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+html[data-pulse-embed="1"] .stat-strip > div {
+  container-type: inline-size;
+  grid-template-columns: 34px minmax(0, 1fr);
+  padding: 15px 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+html[data-pulse-embed="1"] .stat-strip dd {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+html[data-pulse-embed="1"] .stat-strip i {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--tone-soft, var(--muted));
+  color: var(--tone-ink, var(--foreground));
+}
+@media (max-width: 760px) {
+  html[data-pulse-embed="1"] .stat-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+/* Give traffic totals the whole row when a value and its unit cannot fit beside the icon. */
+@container (max-width: 168px) {
+  html[data-pulse-embed="1"] .stat-strip i,
+  html[data-pulse-embed="1"] .stat-strip dt { grid-row: 1; }
+  html[data-pulse-embed="1"] .stat-strip dd { grid-row: 2; grid-column: 1 / -1; margin-top: 8px; }
+}
+
+html[data-pulse-embed="1"] .sb-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+html[data-pulse-embed="1"] .sb-usage {
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+html[data-pulse-embed="1"] .sb-usage .progress { background: var(--border); }
+html[data-pulse-embed="1"] .sb-card .proto-badge {
+  background: var(--tone-soft);
+  color: var(--tone-ink);
+}
+
 .sub-member-remove { display: grid; place-items: center; flex: none; width: 28px; height: 28px; margin-left: 4px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted-foreground); opacity: 0.55; transition: opacity .15s, background .15s, color .15s; }
 .sub-member:hover .sub-member-remove { opacity: 1; }
 .sub-member-remove:hover:not(:disabled), .sub-member-remove:focus-visible { opacity: 1; background: color-mix(in srgb, var(--err) 12%, var(--card)); color: var(--err); }

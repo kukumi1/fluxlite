@@ -16,7 +16,7 @@ import {
   Waypoints,
   Zap,
 } from "lucide-react";
-import { api, isEmbedMode, isTelegramMode } from "./api";
+import { api, isEmbedMode, isTelegramMode, openPulseNodes } from "./api";
 import { TelegramApp } from "./pages/TelegramApp";
 import type { Tone } from "./lib/region";
 import { SidebarPet } from "./components/SidebarPet";
@@ -39,6 +39,8 @@ const Console = lazy(() => import("./pages/Console").then((m) => ({ default: m.C
 
 type Tab = "dashboard" | "routes" | "nodes" | "singbox" | "subscriptions" | "traffic-audit" | "console" | "notifications" | "audit" | "account";
 type AuthState = "checking" | "in" | "out";
+
+const EMBED_TABS = new Set<Tab>(["routes", "singbox", "subscriptions", "traffic-audit", "console"]);
 
 // Each place keeps one tone, so its icon chip in the sidebar is how it is
 // recognised at a glance (and still is when the sidebar is collapsed).
@@ -63,6 +65,7 @@ function isTab(value: unknown): value is Tab {
 
 function initialTab(): Tab {
   const wanted = new URLSearchParams(window.location.search).get("tab");
+  if (isEmbedMode()) return isTab(wanted) && EMBED_TABS.has(wanted) ? wanted : "routes";
   return isTab(wanted) ? wanted : "dashboard";
 }
 
@@ -95,6 +98,10 @@ function Shell() {
   const sidebarRef = useRef<HTMLElement>(null);
 
   function navigate(next: Tab) {
+    if (isEmbedMode()) {
+      if (next === "nodes") return openPulseNodes();
+      if (!EMBED_TABS.has(next)) return;
+    }
     setTab(next);
     setMobileOpen(false);
   }
@@ -304,9 +311,9 @@ function Shell() {
           </div>
         </header>}
         <div className="main-inner">
-          {tab === "dashboard" && <Dashboard onNavigate={navigate} />}
+          {!isEmbedMode() && tab === "dashboard" && <Dashboard onNavigate={navigate} />}
           {tab === "routes" && <Routes />}
-          {tab === "nodes" && <Nodes onOpenConsole={openConsole} />}
+          {!isEmbedMode() && tab === "nodes" && <Nodes onOpenConsole={openConsole} />}
           {tab === "singbox" && <SingBox />}
           {tab === "subscriptions" && <Subscriptions />}
           {tab === "traffic-audit" && <TrafficAudit />}
@@ -315,9 +322,9 @@ function Shell() {
               <Console initialNode={consoleNode} />
             </Suspense>
           )}
-          {tab === "notifications" && <Notifications />}
-          {tab === "audit" && <Audit />}
-          {tab === "account" && (
+          {!isEmbedMode() && tab === "notifications" && <Notifications />}
+          {!isEmbedMode() && tab === "audit" && <Audit />}
+          {!isEmbedMode() && tab === "account" && (
             <Account
               onUsernameChanged={setUsername}
               onAvatarChanged={setAvatar}

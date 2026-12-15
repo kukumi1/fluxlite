@@ -52,6 +52,9 @@ type Service struct {
 	// agents is nil until EnableAgents; without it agents cannot connect.
 	agents *agentState
 
+	// Serialize pending ticket edits with consumption, never the SSH probe.
+	enrollMu sync.Mutex
+
 	// Adoption briefly stops a node's shared service. This low-frequency
 	// operation is serialized across the panel rather than keeping unbounded
 	// per-node locks, so both duplicate users and different fragments are safe.
@@ -219,6 +222,9 @@ func (s *Service) UpdateNode(ctx context.Context, id int64, in NodeInput) (*mode
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(in.Name) == "" {
+		in.Name = node.Name
+	}
 	if err := model.ValidateDisplayName(in.Name); err != nil {
 		return nil, err
 	}
@@ -236,7 +242,6 @@ func (s *Service) UpdateNode(ctx context.Context, id int64, in NodeInput) (*mode
 	node.Host = in.Host
 	node.SSHPort = in.SSHPort
 	node.SSHUser = in.SSHUser
-	node.AuthType = in.AuthType
 	node.ViaNodeID = in.ViaNodeID
 	node.PortStart = in.PortStart
 	node.PortEnd = in.PortEnd
@@ -258,6 +263,9 @@ func (s *Service) UpdateNode(ctx context.Context, id int64, in NodeInput) (*mode
 	node.IPv6Entry = entry
 
 	if in.Secret != "" {
+		if !in.AuthType.Valid() {
+			return nil, model.ErrNodeAuthType
+		}
 		if err := checkCredential(in.AuthType, in.Secret); err != nil {
 			return nil, err
 		}
@@ -265,13 +273,35 @@ func (s *Service) UpdateNode(ctx context.Context, id int64, in NodeInput) (*mode
 		if err != nil {
 			return nil, fmt.Errorf("seal credential: %w", err)
 		}
-		node.AuthSecret = sealed
+		node.AuthType, node.AuthSecret = in.AuthType, sealed
 	}
 
 	if err := s.store.UpdateNode(ctx, node); err != nil {
 		return nil, err
 	}
 	return node, nil
+}
+
+// RunNodeCommand runs the signed bridge's installer on a managed node.
+// Keep output separate from errors: installer logs can contain credentials.
+func (s *Service) RunNodeCommand(ctx context.Context, nodeID int64, command string) (string, error) {
+	node, err := s.store.NodeByID(ctx, nodeID)
+	if err != nil {
+		return "", err
+	}
+	client, err := s.pool.Get(ctx, node)
+	if err != nil {
+		return "", err
+	}
+	result, err := sshx.Run(ctx, client.Client, command)
+	if err != nil {
+		return "", err
+	}
+	output := result.Stdout + result.Stderr
+	if result.ExitCode != 0 {
+		return output, fmt.Errorf("remote command exited %d", result.ExitCode)
+	}
+	return output, nil
 }
 
 // nodeReachWait bounds the check that a node can be cleaned up before it is

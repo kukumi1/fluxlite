@@ -432,7 +432,7 @@ func (s *Server) NotifyTelegram(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	if !cfg.Enabled || cfg.Token == "" || cfg.BoundUserID <= 0 {
+	if !cfg.canNotify() {
 		return nil
 	}
 	return s.sendTelegramReply(ctx, cfg, cfg.BoundUserID, text, nil)
@@ -457,7 +457,7 @@ func (s *Server) notifyTelegramRich(ctx context.Context, text string, buttons te
 	if err != nil {
 		return err
 	}
-	if !cfg.Enabled || cfg.Token == "" || cfg.BoundUserID <= 0 {
+	if !cfg.canNotify() {
 		return nil
 	}
 	return s.sendTelegramRich(ctx, cfg, cfg.BoundUserID, 0, text, buttons.markup(), true)

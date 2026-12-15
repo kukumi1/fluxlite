@@ -64,6 +64,11 @@ func (s *Service) pruneStaleKeys(ctx context.Context, node *model.Node, client *
 	if !strings.HasPrefix(id.Comment, panelKeyPrefix) {
 		return 0, nil
 	}
+	// Unnamed tickets share this placeholder. A different key with that
+	// comment may still belong to another node on the same SSH account.
+	if id.Comment == panelKeyPrefix+"node" {
+		return 0, nil
+	}
 
 	cmd := "export FL_BLOB=" + sshx.Quote(id.Blob) + " FL_NOTE=" + sshx.Quote(id.Comment) + "\n" + pruneStaleKeysScript
 	out, err := sshx.RunCheck(ctx, client, cmd)

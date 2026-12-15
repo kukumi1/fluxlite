@@ -15,6 +15,7 @@ import {
   type VerifyReport,
   ipv6DialAddress,
   ipv6Reachable,
+  isEmbedMode,
 } from "../api";
 import { ArrowDown, ArrowUp, BarChart3, DoorOpen, Gauge, Globe, MapPin, Pencil, Play, Plus, ShieldCheck, Signpost, Square, Trash2, Waypoints, X } from "lucide-react";
 import { Banner, Modal } from "../components/Modal";
@@ -23,7 +24,7 @@ import { ActionButton } from "../components/ActionButton";
 import { Card } from "../components/Card";
 import { CopyIconButton } from "../components/CopyButton";
 import { Flag } from "../components/Flag";
-import { EmptyState } from "../components/EmptyState";
+import { EmptyState, PulseNodesButton } from "../components/EmptyState";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
 import { Drawer } from "../components/Drawer";
@@ -226,6 +227,7 @@ export function Routes() {
   const [enabledFilter, setEnabledFilter] = useState("all");
   const [routes, setRoutes] = useState<Route[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
+  const needsMachine = isEmbedMode() && nodes.length === 0;
   const [statuses, setStatuses] = useState<RouteStatus[]>([]);
   const [traffic, setTraffic] = useState<Record<string, Traffic>>({});
   const [quotas, setQuotas] = useState<QuotaState[]>([]);
@@ -287,9 +289,11 @@ export function Routes() {
   useEffect(() => {
     const timer = setInterval(() => {
       const version = order.readVersion();
-      Promise.all([api.listRoutes(), api.status(), api.traffic(), api.quotas()])
-        .then(([r, s, t, q]) => {
+      // Pulse can add the first machine without remounting this iframe.
+      Promise.all([api.listRoutes(), api.status(), api.traffic(), api.quotas(), needsMachine ? api.listNodes() : undefined])
+        .then(([r, s, t, q, machines]) => {
           if (order.acceptsRead(version)) setRoutes(r ?? []);
+          if (machines?.length) setNodes(machines);
           setStatuses(s ?? []);
           setTraffic(t ?? {});
           setQuotas(q ?? []);
@@ -300,7 +304,7 @@ export function Routes() {
         });
     }, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [needsMachine]);
 
   function hopState(routeId: number, hopOrder: number): HopState {
     const entry = statuses
@@ -530,6 +534,15 @@ export function Routes() {
   const totalIn = counted.reduce((sum, t) => sum + t.bytes_in, 0);
   const totalOut = counted.reduce((sum, t) => sum + t.bytes_out, 0);
 
+  function emptyDescription() {
+    if (needsMachine) return "先在机器列表添加机器并开启转发，再来创建链路。";
+    if (familyRoutes.length > 0) return "试试其他搜索关键词或状态。";
+    if (routes.length === 0) return isEmbedMode() ? "创建第一条转发链路。" : "先在节点页添加并探测节点，再来建第一条转发链路。";
+    return family === "v6"
+      ? "新建链路时勾选「入口监听 IPv6」，或编辑已有链路打开它。首跳节点需要有全局 IPv6 地址。"
+      : "现有链路都开了 IPv6 入口。";
+  }
+
   return (
     <div className="management-page routes-management">
       <PageHeader
@@ -551,7 +564,7 @@ export function Routes() {
         actions={
           <>
             {shown.length > 0 && <ViewSwitch view={view} onChange={chooseView} />}
-            <button className="btn primary" disabled={order.pending} onClick={() => setCreating(true)}>
+            <button className="btn primary" disabled={order.pending || needsMachine} onClick={() => setCreating(true)}>
               <Plus size={15} />
               新建链路
             </button>
@@ -591,19 +604,13 @@ export function Routes() {
           <EmptyState
             icon={<Waypoints size={22} />}
             title={familyRoutes.length > 0 ? "没有符合筛选条件的链路" : routes.length === 0 ? "还没有链路" : family === "v6" ? "还没有 IPv6 链路" : "还没有 IPv4 链路"}
-            desc={
-              familyRoutes.length > 0 ? "试试其他搜索关键词或状态。" : routes.length === 0
-                ? "先在节点页添加并探测节点，再来建第一条转发链路。"
-                : family === "v6"
-                  ? "新建链路时勾选「入口监听 IPv6」，或编辑已有链路打开它。首跳节点需要有全局 IPv6 地址。"
-                  : "现有链路都开了 IPv6 入口。"
-            }
-            action={
+            desc={emptyDescription()}
+            action={needsMachine ? <PulseNodesButton /> : (
               <button className="btn primary" disabled={order.pending} onClick={() => setCreating(true)}>
                 <Plus size={15} />
                 新建链路
               </button>
-            }
+            )}
           />
         </Card>
       ) : (

@@ -1,10 +1,15 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kukumi1/fluxlite/internal/cryptox"
 	"github.com/kukumi1/fluxlite/internal/model"
@@ -34,10 +39,8 @@ var (
 
 // EnrollRequest describes the node an operator is about to install.
 //
-// Host and SSHPort are supplied by the operator rather than detected on the
-// machine: a NAT host reaches the internet from one address and accepts SSH on
-// a different forwarded one, so self-detection would record an address the
-// panel cannot dial.
+// Explicit Host and SSHPort always win, since NAT machines can accept SSH on
+// a different address or port than the reporting machine sees.
 type EnrollRequest struct {
 	Name      string `json:"name"`
 	Host      string `json:"host"`
@@ -59,12 +62,70 @@ type EnrollTicket struct {
 // CreateEnrollTicket generates a key pair and a one-shot token, returning the
 // command to paste onto the new machine.
 func (s *Service) CreateEnrollTicket(ctx context.Context, baseURL string, req EnrollRequest) (*EnrollTicket, error) {
-	if _, err := s.store.NodeByName(ctx, req.Name); err == nil {
-		return nil, ErrEnrollNameTaken
-	} else if !errors.Is(err, store.ErrNotFound) {
+	if err := s.checkEnrollName(ctx, req.Name); err != nil {
 		return nil, err
 	}
 	return s.issueEnrollTicket(ctx, baseURL, req, nil)
+}
+
+func (s *Service) checkEnrollName(ctx context.Context, name string) error {
+	_, err := s.store.NodeByName(ctx, name)
+	if err == nil {
+		return ErrEnrollNameTaken
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// CreateAutoEnrollTicket lets the bridge defer name, host and SSH port until
+// the installer reports. The public ticket API still requires all three.
+func (s *Service) CreateAutoEnrollTicket(ctx context.Context, baseURL string, req EnrollRequest) (*EnrollTicket, error) {
+	if err := s.prepareAutoEnroll(ctx, &req); err != nil {
+		return nil, err
+	}
+	return s.saveEnrollTicket(ctx, baseURL, req, nil)
+}
+
+func (s *Service) UpdateAutoEnrollTicket(ctx context.Context, token string, req EnrollRequest) error {
+	s.enrollMu.Lock()
+	defer s.enrollMu.Unlock()
+	if err := s.prepareAutoEnroll(ctx, &req); err != nil {
+		return err
+	}
+	return s.store.UpdatePendingEnrollToken(ctx, token, store.PendingEnrollUpdate{
+		Name: req.Name, Host: req.Host, SSHPort: req.SSHPort, SSHUser: req.SSHUser,
+		PortStart: req.PortStart, PortEnd: req.PortEnd, ViaNodeID: req.ViaNodeID,
+		SkipUDPProbe: req.SkipUDP,
+	})
+}
+
+func (s *Service) prepareAutoEnroll(ctx context.Context, req *EnrollRequest) error {
+	if req.Name != "" {
+		if err := model.ValidateDisplayName(req.Name); err != nil {
+			return err
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		if err := s.checkEnrollName(ctx, req.Name); err != nil {
+			return err
+		}
+	}
+	req.Host = strings.TrimSpace(req.Host)
+	if strings.ContainsFunc(req.Host, unicode.IsSpace) {
+		return errors.New("node host must not contain whitespace")
+	}
+	if req.SSHPort < 0 || req.SSHPort > 65535 {
+		return model.ErrNodeSSHPort
+	}
+	req.SSHUser = cmp.Or(strings.TrimSpace(req.SSHUser), "root")
+	if req.PortStart == 0 && req.PortEnd == 0 {
+		req.PortStart, req.PortEnd = 10000, 65535
+	}
+	if req.PortStart < 1 || req.PortEnd > 65535 || req.PortStart > req.PortEnd {
+		return model.ErrNodePortRange
+	}
+	return nil
 }
 
 // CreateReenrollTicket issues a ticket that re-credentials an existing node.
@@ -113,7 +174,11 @@ func (s *Service) issueEnrollTicket(ctx context.Context, baseURL string, req Enr
 		return nil, model.ErrNodePortRange
 	}
 
-	pair, err := cryptox.GenerateSSHKeyPair("fluxlite-" + req.Name)
+	return s.saveEnrollTicket(ctx, baseURL, req, target)
+}
+
+func (s *Service) saveEnrollTicket(ctx context.Context, baseURL string, req EnrollRequest, target *int64) (*EnrollTicket, error) {
+	pair, err := cryptox.GenerateSSHKeyPair("fluxlite-" + cmp.Or(strings.TrimSpace(req.Name), "node"))
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +226,8 @@ type EnrollReport struct {
 	InitSystem   string `json:"init_system"`
 	RealmVersion string `json:"realm_version"`
 	Hostname     string `json:"hostname"`
+	SSHPort      int    `json:"ssh_port"`
+	RemoteIP     string `json:"-"`
 }
 
 // EnrollOutcome is returned to the script so the operator sees the verdict in
@@ -191,9 +258,13 @@ func (s *Service) AuthorizedKeyForToken(ctx context.Context, token string) (stri
 	return t.AuthorizedKey, nil
 }
 
-// CompleteEnroll turns a reporting script into a managed node, then
-// immediately dials the node to confirm the panel can actually reach it.
-func (s *Service) CompleteEnroll(ctx context.Context, report EnrollReport) (*EnrollOutcome, error) {
+// Serialize pending edits and consumption only through the last local write.
+// Otherwise two simultaneous reports can claim different generated names
+// before either one marks their shared ticket as spent.
+func (s *Service) consumeEnrollTicket(ctx context.Context, report EnrollReport) (*EnrollOutcome, error) {
+	s.enrollMu.Lock()
+	defer s.enrollMu.Unlock()
+
 	t, err := s.store.EnrollTokenByValue(ctx, report.Token)
 	if err != nil {
 		return nil, ErrEnrollTokenInvalid
@@ -211,11 +282,20 @@ func (s *Service) CompleteEnroll(ctx context.Context, report EnrollReport) (*Enr
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.MarkEnrollTokenUsed(ctx, report.Token, node.ID); err != nil {
+	if err := s.store.MarkEnrollTokenUsed(context.WithoutCancel(ctx), report.Token, node.ID); err != nil {
 		return nil, err
 	}
 
-	outcome := &EnrollOutcome{NodeID: node.ID, Name: node.Name, Reinstalled: reinstalled}
+	return &EnrollOutcome{NodeID: node.ID, Name: node.Name, Reinstalled: reinstalled}, nil
+}
+
+// CompleteEnroll turns a reporting script into a managed node, then
+// immediately dials the node to confirm the panel can actually reach it.
+func (s *Service) CompleteEnroll(ctx context.Context, report EnrollReport) (*EnrollOutcome, error) {
+	outcome, err := s.consumeEnrollTicket(ctx, report)
+	if err != nil {
+		return nil, err
+	}
 
 	// Registering a node the panel cannot dial is worse than useless: it looks
 	// healthy in the list and fails at the worst moment. Probe now and report
@@ -230,10 +310,10 @@ func (s *Service) CompleteEnroll(ctx context.Context, report EnrollReport) (*Enr
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), enrollProbeTimeout)
 	defer cancel()
 
-	result, err := s.ProbeNode(probeCtx, node.ID)
+	result, err := s.ProbeNode(probeCtx, outcome.NodeID)
 	if err != nil {
 		lead := "节点已登记，但面板拨号失败："
-		if reinstalled {
+		if outcome.Reinstalled {
 			lead = "节点凭据已更新，但面板拨号失败："
 		}
 		outcome.Detail = lead + err.Error()
@@ -313,10 +393,58 @@ func (s *Service) applyEnrollment(ctx context.Context, t *store.EnrollToken,
 		RealmVersion: report.RealmVersion,
 		Status:       model.StatusUnknown,
 	}
-	if err := s.store.CreateNode(ctx, node); err != nil {
+	if strings.TrimSpace(node.Host) == "" {
+		node.Host = strings.TrimSpace(report.RemoteIP)
+		if ip := net.ParseIP(node.Host); ip == nil || ip.IsUnspecified() {
+			return nil, false, model.ErrNodeHostEmpty
+		}
+	}
+	if node.SSHPort <= 0 {
+		node.SSHPort = report.SSHPort
+		if node.SSHPort < 1 || node.SSHPort > 65535 {
+			node.SSHPort = 22
+		}
+	}
+	if strings.TrimSpace(node.Name) == "" {
+		if err := s.createAutoNamedNode(ctx, node, report.Hostname); err != nil {
+			return nil, false, err
+		}
+	} else if err := s.store.CreateNode(ctx, node); err != nil {
 		return nil, false, err
 	}
 	return node, false, nil
+}
+
+func (s *Service) createAutoNamedNode(ctx context.Context, node *model.Node, hostname string) error {
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, hostname)
+	base := []rune(strings.TrimSpace(clean))
+	base = base[:min(len(base), model.MaxDisplayNameLen)]
+	if model.ValidateDisplayName(string(base)) != nil {
+		base = []rune("node-" + node.Host)
+	}
+	for i := 1; ; i++ {
+		suffix := ""
+		if i > 1 {
+			suffix = "-" + strconv.Itoa(i)
+		}
+		// Reserve space for the ASCII suffix even on a full-width hostname.
+		prefix := base[:min(len(base), model.MaxDisplayNameLen-len(suffix))]
+		node.Name = strings.TrimSpace(string(prefix)) + suffix
+		if err := s.checkEnrollName(ctx, node.Name); errors.Is(err, ErrEnrollNameTaken) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		err := s.store.CreateNode(ctx, node)
+		if !errors.Is(err, store.ErrConflict) {
+			return err
+		}
+	}
 }
 
 func orNone(s string) string {

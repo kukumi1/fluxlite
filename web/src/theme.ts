@@ -22,7 +22,10 @@ function preferred(): Theme {
 }
 
 function paintTheme(theme: Theme) {
-  document.documentElement.classList.toggle("dark", theme === "dark");
+  const root = document.documentElement;
+  if (isEmbedMode()) root.dataset.pulseEmbed = "1";
+  else delete root.dataset.pulseEmbed;
+  root.classList.toggle("dark", theme === "dark");
 }
 
 /** Paint before React mounts so the saved theme never flashes the default one. */

@@ -55,7 +55,39 @@ func (s *Store) CreateEnrollToken(ctx context.Context, t *EnrollToken) error {
 	return nil
 }
 
-// EnrollTokenByValue looks up a pending enrollment.
+// PendingEnrollUpdate excludes the ticket's identity, target, keys and expiry.
+type PendingEnrollUpdate struct {
+	Name         string
+	Host         string
+	SSHPort      int
+	SSHUser      string
+	PortStart    int
+	PortEnd      int
+	ViaNodeID    *int64
+	SkipUDPProbe bool
+}
+
+func (s *Store) UpdatePendingEnrollToken(ctx context.Context, token string, u PendingEnrollUpdate) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE enroll_tokens SET name=?, host=?, ssh_port=?, ssh_user=?,
+			port_start=?, port_end=?, via_node_id=?, skip_udp_probe=?
+		WHERE token=? AND used_at IS NULL AND expires_at > ?`,
+		u.Name, u.Host, u.SSHPort, u.SSHUser, u.PortStart, u.PortEnd,
+		nullInt64(u.ViaNodeID), u.SkipUDPProbe, token, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("update pending enroll token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// EnrollTokenByValue looks up an enrollment, including its completion status.
 func (s *Store) EnrollTokenByValue(ctx context.Context, token string) (*EnrollToken, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT token, name, host, ssh_port, ssh_user, port_start, port_end,
@@ -93,7 +125,8 @@ func (s *Store) EnrollTokenByValue(ctx context.Context, token string) (*EnrollTo
 // MarkEnrollTokenUsed retires a token once it has produced a node.
 func (s *Store) MarkEnrollTokenUsed(ctx context.Context, token string, nodeID int64) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE enroll_tokens SET used_at = ?, node_id = ? WHERE token = ? AND used_at IS NULL`,
+		`UPDATE enroll_tokens SET used_at = ?, node_id = ?, private_key = X'', authorized_key = ''
+		 WHERE token = ? AND used_at IS NULL`,
 		time.Now().UTC(), nodeID, token)
 	if err != nil {
 		return fmt.Errorf("mark enroll token used: %w", err)
@@ -146,11 +179,13 @@ func (s *Store) ListPendingEnrollTokens(ctx context.Context) ([]*EnrollToken, er
 	return out, rows.Err()
 }
 
-// PurgeExpiredEnrollTokens drops tokens that can no longer be used.
+// Keep spent tickets queryable until expiry even across a reconciliation.
+// Their keys were cleared when the node took ownership.
 func (s *Store) PurgeExpiredEnrollTokens(ctx context.Context) error {
+	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM enroll_tokens WHERE used_at IS NOT NULL OR expires_at < ?`,
-		time.Now().UTC().Add(-24*time.Hour))
+		`DELETE FROM enroll_tokens WHERE (used_at IS NOT NULL AND expires_at <= ?) OR expires_at < ?`,
+		now, now.Add(-24*time.Hour))
 	if err != nil {
 		return fmt.Errorf("purge enroll tokens: %w", err)
 	}

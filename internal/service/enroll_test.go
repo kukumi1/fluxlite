@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kukumi1/fluxlite/internal/cryptox"
 	"github.com/kukumi1/fluxlite/internal/model"
 	"github.com/kukumi1/fluxlite/internal/store"
 )
@@ -166,6 +169,123 @@ func TestApplyEnrollmentCreatesNodeWhenTicketHasNoTarget(t *testing.T) {
 	}
 	if got.Host != "198.51.100.1" || got.SSHPort != 2222 {
 		t.Errorf("新建节点应当用券里的连接信息，实际 %s:%d", got.Host, got.SSHPort)
+	}
+}
+
+func TestAutoEnrollmentDefaultsAndValidation(t *testing.T) {
+	ctx := t.Context()
+	s := newReinstallService(t)
+	sealer, err := cryptox.NewSealer(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sealer = sealer
+	if _, err := s.CreateEnrollTicket(ctx, "", EnrollRequest{}); !errors.Is(err, model.ErrNameEmpty) {
+		t.Fatalf("public ticket accepted incomplete input: %v", err)
+	}
+	ticket, err := s.CreateAutoEnrollTicket(ctx, "", EnrollRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := seedReinstallNode(t, s)
+	for _, req := range []EnrollRequest{
+		{Name: existing.Name}, {Name: "bad\x00name"}, {Name: strings.Repeat("长", 65)},
+		{Host: "host\u2003name"}, {SSHPort: -1}, {SSHPort: 65536},
+		{PortStart: 1}, {PortEnd: 1}, {PortStart: 10, PortEnd: 9}, {PortStart: 1, PortEnd: 65536},
+	} {
+		if _, err := s.CreateAutoEnrollTicket(ctx, "", req); err == nil {
+			t.Errorf("created ticket with invalid request %+v", req)
+		}
+		if err := s.UpdateAutoEnrollTicket(ctx, ticket.Token, req); err == nil {
+			t.Errorf("updated ticket with invalid request %+v", req)
+		}
+	}
+	stored, err := s.store.EnrollTokenByValue(ctx, ticket.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Name != "" || stored.Host != "" || stored.SSHPort != 0 || stored.SSHUser != "root" ||
+		stored.PortStart != 10000 || stored.PortEnd != 65535 || !strings.HasSuffix(stored.AuthorizedKey, " fluxlite-node") {
+		t.Fatal("expected default auto ticket after rejected updates")
+	}
+	// A shared comment must never trigger a remote authorized_keys rewrite.
+	auto := &model.Node{AuthType: model.AuthKey, AuthSecret: stored.PrivateKey}
+	if removed, err := s.pruneStaleKeys(ctx, auto, nil); err != nil || removed != 0 {
+		t.Fatalf("pruned keys using a placeholder comment: %d, %v", removed, err)
+	}
+	req := EnrollRequest{Name: "manual", Host: " nat.example ", SSHPort: 2222, SSHUser: "ops", PortStart: 1, PortEnd: 1}
+	if err := s.UpdateAutoEnrollTicket(ctx, ticket.Token, req); err != nil {
+		t.Fatal(err)
+	}
+	report := EnrollReport{Token: ticket.Token, InitSystem: "systemd", Hostname: "ignored", RemoteIP: "192.0.2.1", SSHPort: 22}
+	out, err := s.consumeEnrollTicket(ctx, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := s.store.NodeByID(ctx, out.NodeID)
+	if err != nil || node.Name != "manual" || node.Host != "nat.example" || node.SSHPort != 2222 || node.SSHUser != "ops" {
+		t.Fatalf("manual overrides not applied: %v", err)
+	}
+}
+
+func TestApplyAutoEnrollmentDerivedFields(t *testing.T) {
+	s := newReinstallService(t)
+	token := reinstallToken(nil)
+	token.Name, token.Host, token.SSHPort = "", "", 0
+	for _, host := range []string{"", "0.0.0.0", "::", "invalid"} {
+		_, _, err := s.applyEnrollment(t.Context(), token, EnrollReport{RemoteIP: host}, model.InitOpenRC)
+		if !errors.Is(err, model.ErrNodeHostEmpty) {
+			t.Errorf("invalid address %q: %v", host, err)
+		}
+	}
+	long := strings.Repeat("香", 64)
+	for _, tc := range []struct {
+		hostname, wantName string
+		reported, wantPort int
+	}{
+		{"\x00 \r", "node-2001:db8::1", 0, 22},
+		{" \x1b东\x00京\n", "东京", 65536, 22},
+		{"东京", "东京-2", -1, 22},
+		{"东京", "东京-3", 1, 1},
+		{long + "more", long, 65535, 65535},
+		{long, strings.Repeat("香", 62) + "-2", 2222, 2222},
+	} {
+		report := EnrollReport{RemoteIP: " 2001:db8::1 ", Hostname: tc.hostname, SSHPort: tc.reported}
+		node, _, err := s.applyEnrollment(t.Context(), token, report, model.InitOpenRC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if node.Host != "2001:db8::1" || node.Name != tc.wantName || node.SSHPort != tc.wantPort {
+			t.Errorf("unexpected node %q at %s:%d", node.Name, node.Host, node.SSHPort)
+		}
+	}
+}
+
+func TestAutoEnrollmentConcurrentConsumption(t *testing.T) {
+	s := newReinstallService(t)
+	token := reinstallToken(nil)
+	token.Name = ""
+	if err := s.store.CreateEnrollToken(t.Context(), token); err != nil {
+		t.Fatal(err)
+	}
+	report := EnrollReport{Token: token.Token, Hostname: "node", InitSystem: "systemd"}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := s.consumeEnrollTicket(t.Context(), report)
+			results <- err
+		}()
+	}
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, ErrEnrollTokenInvalid) {
+		t.Fatalf("want one success and one spent ticket, got %v, %v", first, second)
+	}
+	nodes, err := s.store.ListNodes(t.Context())
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("single ticket produced %d nodes: %v", len(nodes), err)
 	}
 }
 

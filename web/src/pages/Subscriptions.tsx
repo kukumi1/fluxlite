@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check, ExternalLink, Info, KeyRound, Layers, Link2, ListChecks, Plus, RefreshCw, Rss, Trash2, Unplug, X, type LucideIcon } from "lucide-react";
-import { api, ApiError, getPublicOrigin } from "../api";
+import { api, ApiError, getPublicOrigin, isEmbedMode } from "../api";
 import type { Subscription, SubscriptionCandidate, SubscriptionFormat, SubscriptionInput } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
@@ -181,6 +181,7 @@ export function Subscriptions() {
     {subscriptions.length > 0 && (
       <dl className="stat-strip">
         <SummaryFigure icon={Rss} tone="lime" label="订阅" value={subscriptions.length} />
+        {isEmbedMode() && <SummaryFigure icon={Check} tone="lilac" label="已启用订阅" value={subscriptions.filter((sub) => sub.enabled).length} />}
         <SummaryFigure icon={Layers} tone="sky" label="已收录节点" value={memberCount} />
         <SummaryFigure icon={Unplug} tone="peach" label="未收录节点" value={freeCount} note={freeCount ? "可加入新订阅" : undefined} />
       </dl>

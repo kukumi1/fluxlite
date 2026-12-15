@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,12 +10,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/kukumi1/fluxlite/internal/auth"
 	"github.com/kukumi1/fluxlite/internal/cryptox"
@@ -36,12 +40,20 @@ func (offlineBridgeSecrets) Open([]byte) ([]byte, error) {
 
 func newBridgeServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
+	return bridgeServerWithSSH(t, offlineBridgeSecrets{})
+}
+
+func bridgeServerWithSSH(t *testing.T, opener sshx.SecretOpener) (*Server, *store.Store) {
+	t.Helper()
 	_, st := newAuditTestServer(t)
 	seal, err := cryptox.NewSealer(bytes.Repeat([]byte{1}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := sshx.NewPool(sshx.NewDialer(st, offlineBridgeSecrets{}, st, time.Second))
+	if opener == nil {
+		opener = seal
+	}
+	pool := sshx.NewPool(sshx.NewDialer(st, opener, st, time.Second))
 	t.Cleanup(pool.Close)
 	return NewServer(Config{
 		Auth: auth.New(st), Service: service.New(st, seal, pool, nil, nil, nil, nil),
@@ -281,6 +293,264 @@ func TestBridgeEnrollment(t *testing.T) {
 	// independently, and the explicit install endpoint reports that failure.
 	if got := bridgeCall(t, h, "POST", "/nodes/1/install-agent", "", 400); !strings.Contains(got, service.ErrAgentsDisabled.Error()) {
 		t.Fatalf("unexpected install result: %s", got)
+	}
+}
+
+func TestBridgeAutoEnrollment(t *testing.T) {
+	srv, st := newBridgeServer(t)
+	h, ctx := srv.Handler(), t.Context()
+	bridgeCall(t, h, "POST", "/enroll/ticket", "{}", 400)
+	bridgeCall(t, h, "GET", "/enroll/ticket/missing", "", 404)
+	bridgeCall(t, h, "PUT", "/enroll/ticket/missing", "{}", 404)
+
+	issue := func() string {
+		body := bridgeCall(t, h, "POST", "/enroll/ticket", `{"auto_detect":true}`, 201)
+		var ticket service.EnrollTicket
+		if err := json.Unmarshal([]byte(body), &ticket); err != nil || ticket.Token == "" {
+			t.Fatalf("issue auto ticket: %v", err)
+		}
+		return ticket.Token
+	}
+	token := issue()
+	path := "/enroll/ticket/" + token
+	before, err := st.EnrollTokenByValue(ctx, token)
+	if err != nil || before.SSHPort != 0 || before.SSHUser != "root" || before.Host != "" || before.Name != "" ||
+		before.PortStart != 10000 || before.PortEnd != 65535 || !strings.Contains(before.AuthorizedKey, "fluxlite-node") {
+		t.Fatalf("unexpected auto defaults: %v", err)
+	}
+	checkStatus := func(used, expired bool, id any) {
+		t.Helper()
+		body := bridgeCall(t, h, "GET", path, "", 200)
+		var status map[string]any
+		if err := json.Unmarshal([]byte(body), &status); err != nil || len(status) != 4 ||
+			status["token"] != token || status["used"] != used || status["expired"] != expired || status["node_id"] != id {
+			t.Fatal("unexpected or unsafe ticket status")
+		}
+	}
+	checkStatus(false, false, nil)
+	bridgeCall(t, h, "PUT", path, `{"install_agent":true,"base_url":"https://new.example///","ssh_port":5555}`, 200)
+	bridgeCall(t, h, "PUT", path, `{"ssh_user":"tester"}`, 200)
+	if entry, ok := srv.autoAgentTickets[token]; !ok || entry.baseURL != "https://new.example" || !entry.expiresAt.Equal(before.ExpiresAt) {
+		t.Fatal("agent preference lost or ticket lifetime changed")
+	}
+	bridgeCall(t, h, "PUT", path, `{"install_agent":false,"port_start":12000,"port_end":12100,"skip_udp_probe":true}`, 200)
+	if _, ok := srv.autoAgentTickets[token]; ok {
+		t.Fatal("agent install still scheduled")
+	}
+	after, err := st.EnrollTokenByValue(ctx, token)
+	if err != nil || !after.ExpiresAt.Equal(before.ExpiresAt) || !after.CreatedAt.Equal(before.CreatedAt) ||
+		!bytes.Equal(after.PrivateKey, before.PrivateKey) || after.AuthorizedKey != before.AuthorizedKey {
+		t.Fatal("editing a pending ticket replaced its identity")
+	}
+	report := func(value, addr string) {
+		body := fmt.Sprintf(`{"token":%q,"hostname":" edge ","ssh_port":2222,"arch":"arm64","init_system":"systemd"}`, value)
+		r := httptest.NewRequest("POST", "/api/enroll/report", strings.NewReader(body))
+		r.RemoteAddr = addr
+		bridgeResponse(t, h, r, 200)
+	}
+	report(issue(), "[2001:db8::1]")
+	report(token, "203.0.113.17:5050")
+	first, err := st.NodeByName(ctx, "edge")
+	if err != nil || first.Host != "2001:db8::1" {
+		t.Fatalf("IPv6 address without port: %v", err)
+	}
+	node, err := st.NodeByName(ctx, "edge-2")
+	if err != nil || node.Host != "203.0.113.17" || node.SSHPort != 2222 || node.SSHUser != "root" ||
+		!node.SkipUDPProbe || node.PortStart != 12000 || node.PortEnd != 12100 ||
+		node.AuthType != model.AuthKey || !bytes.Equal(node.AuthSecret, before.PrivateKey) {
+		t.Fatalf("automatic report did not use pending settings: %v", err)
+	}
+	if err := st.PurgeExpiredEnrollTokens(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkStatus(true, false, float64(node.ID))
+	bridgeCall(t, h, "PUT", path, "{}", 404)
+	entries, err := st.ListAudit(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edits int
+	for _, entry := range entries {
+		if entry.Action == "enroll.ticket_update" && entry.Actor == "pulse" {
+			edits++
+		}
+		if strings.Contains(entry.Target+entry.Detail, token) {
+			t.Fatal("ticket leaked in audit")
+		}
+	}
+	if edits != 3 {
+		t.Fatalf("expected three ticket edits, got %d", edits)
+	}
+	token = issue()
+	path = "/enroll/ticket/" + token
+	if _, err := st.DB().ExecContext(ctx, "UPDATE enroll_tokens SET expires_at=? WHERE token=?", time.Now().UTC().Add(-time.Minute), token); err != nil {
+		t.Fatal(err)
+	}
+	checkStatus(false, true, nil)
+	bridgeCall(t, h, "PUT", path, `{"install_agent":true}`, 404)
+}
+
+func TestBridgePortPoolKeepsKey(t *testing.T) {
+	srv, st := newBridgeServer(t)
+	h, ctx := srv.Handler(), t.Context()
+	n := &model.Node{Name: "edge", Host: "example.org", SSHUser: "operator", SSHPort: 2200,
+		AuthType: model.AuthKey, AuthSecret: []byte("sealed-key"), HostKey: "pinned", SkipUDPProbe: true,
+		IPv6Entry: "2001:db8::10", PortStart: 10000, PortEnd: 11000}
+	if err := st.CreateNode(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/nodes/%d", n.ID)
+	body := bridgeCall(t, h, "PUT", path, `{"name":" ","auth_type":"password","secret":"","port_start":30000,"port_end":31000}`, 200)
+	for _, result := range []string{body, bridgeCall(t, h, "GET", "/nodes", "", 200)} {
+		if !strings.Contains(result, `"auth_type":"key"`) || !strings.Contains(result, `"skip_udp_probe":true`) ||
+			strings.Contains(result, "auth_secret") || strings.Contains(result, "host_key") || strings.Contains(result, "pinned") {
+			t.Fatalf("unexpected node projection: %s", result)
+		}
+	}
+	bridgeCall(t, h, "PUT", path, `{"secret":"new","auth_type":"invalid"}`, 400)
+	bridgeCall(t, h, "PUT", path, `{"secret":"invalid","auth_type":"key"}`, 400)
+	got, err := st.NodeByID(ctx, n.ID)
+	if err != nil || got.AuthType != model.AuthKey || !bytes.Equal(got.AuthSecret, n.AuthSecret) ||
+		got.HostKey != n.HostKey || got.Name != n.Name || got.Host != n.Host || got.SSHPort != n.SSHPort ||
+		got.SSHUser != n.SSHUser || got.IPv6Entry != n.IPv6Entry || !got.SkipUDPProbe ||
+		got.PortStart != 30000 || got.PortEnd != 31000 {
+		t.Fatalf("port edit changed connection settings: %v", err)
+	}
+	entries, err := st.ListAudit(ctx, 1)
+	if err != nil || len(entries) != 1 || entries[0].Action != "node.bridge_update" {
+		t.Fatalf("missing node update audit: %v", err)
+	}
+	bridgeCall(t, h, "POST", path+"/install-realm", "", 400)
+	bridgeCall(t, h, "POST", path+"/probe", "", 400)
+	bridgeCall(t, h, "PUT", path, `{"secret":"new","auth_type":"password","skip_udp_probe":false}`, 200)
+	got, err = st.NodeByID(ctx, n.ID)
+	if err != nil || got.AuthType != model.AuthPassword || bytes.Equal(got.AuthSecret, n.AuthSecret) || got.SkipUDPProbe {
+		t.Fatal("explicit credential replacement failed")
+	}
+}
+
+func TestBridgeCreateProbeRollback(t *testing.T) {
+	srv, st := newBridgeServer(t)
+	body := bridgeCall(t, srv.Handler(), "POST", "/nodes",
+		`{"name":"test","host":"example.org","auth_type":"password","secret":"test-secret","pulse_command":"test-command"}`, 502)
+	if !strings.Contains(body, "offline test node") || strings.Contains(body, "test-secret") || strings.Contains(body, "test-command") {
+		t.Fatalf("unexpected probe failure: %s", body)
+	}
+	if _, err := st.NodeByName(t.Context(), "test"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("failed probe left a node: %v", err)
+	}
+}
+
+// A loopback SSH peer returns canned replies. It never runs shell commands.
+func bridgeSSHPeer(t *testing.T) int {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		listener.Close()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		server, channels, requests, err := ssh.NewServerConn(conn, cfg)
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		go ssh.DiscardRequests(requests)
+		for incoming := range channels {
+			ch, requests, err := incoming.Accept()
+			if err != nil {
+				return
+			}
+			req := <-requests
+			var exec struct{ Command string }
+			if req == nil || req.Type != "exec" || ssh.Unmarshal(req.Payload, &exec) != nil {
+				ch.Close()
+				return
+			}
+			req.Reply(true, nil)
+			var status uint32
+			switch {
+			case strings.Contains(exec.Command, "uname -m"):
+				io.WriteString(ch, "aarch64\nalpine\nopenrc\nrealm 2.9.4\nedge\n")
+			case exec.Command == "installer-ok", exec.Command == "installer-failed":
+				io.WriteString(ch, "private-output")
+				io.WriteString(ch.Stderr(), "private-error")
+				if exec.Command == "installer-failed" {
+					status = 9
+				}
+			case strings.Contains(exec.Command, "nproc"):
+				io.WriteString(ch, "cores=2\n")
+			default:
+				status = 127
+			}
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+			ch.Close()
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func TestBridgeCreateWithInstallers(t *testing.T) {
+	for _, cmd := range []string{"installer-ok", "installer-failed"} {
+		t.Run(cmd, func(t *testing.T) {
+			port := bridgeSSHPeer(t)
+			srv, _ := bridgeServerWithSSH(t, nil)
+			h := srv.Handler()
+			req := fmt.Sprintf(`{"name":"test","host":"127.0.0.1","ssh_port":%d,"auth_type":"password","secret":"test-secret","skip_udp_probe":true,"install_agent":true,"pulse_command":%q}`, port, cmd)
+			body := bridgeCall(t, h, "POST", "/nodes", req, 201)
+			var result struct {
+				Node         model.Node          `json:"node"`
+				Probe        service.ProbeResult `json:"probe"`
+				AgentWarning string              `json:"agent_warning"`
+				Installed    bool                `json:"pulse_installed"`
+				PulseError   string              `json:"pulse_error"`
+			}
+			if err := json.Unmarshal([]byte(body), &result); err != nil {
+				t.Fatal(err)
+			}
+			n := result.Node
+			if n.Arch != "arm64" || n.Status != model.StatusOnline || n.SSHUser != "root" ||
+				n.PortStart != 10000 || n.PortEnd != 65535 || result.Probe.Facts == nil ||
+				result.AgentWarning != service.ErrAgentsDisabled.Error() || result.Installed != (cmd == "installer-ok") ||
+				(result.Installed && result.PulseError != "") || (!result.Installed && !strings.Contains(result.PulseError, "exited 9")) {
+				t.Fatalf("incorrect installation result: %s", body)
+			}
+			bridgeCall(t, h, "POST", fmt.Sprintf("/nodes/%d/probe", n.ID), "", 200)
+			logs := bridgeCall(t, h, "GET", "/audit", "", 200)
+			if !strings.Contains(logs, "node.bridge_create") || !strings.Contains(logs, "node.probe") {
+				t.Fatal("missing creation or probe audit")
+			}
+			for _, secret := range []string{"auth_secret", "host_key", cmd, "test-secret", "private-output", "private-error"} {
+				if strings.Contains(body+logs, secret) {
+					t.Fatal("sensitive data in node response or audit")
+				}
+			}
+			out, err := srv.svc.RunNodeCommand(t.Context(), n.ID, cmd)
+			if out != "private-outputprivate-error" || (err == nil) != result.Installed {
+				t.Fatalf("incorrect command result: %q %v", out, err)
+			}
+		})
 	}
 }
 

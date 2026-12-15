@@ -17,6 +17,7 @@ import (
 
 	"github.com/kukumi1/fluxlite/internal/auth"
 	"github.com/kukumi1/fluxlite/internal/cryptox"
+	"github.com/kukumi1/fluxlite/internal/model"
 	"github.com/kukumi1/fluxlite/internal/service"
 	"github.com/kukumi1/fluxlite/internal/store"
 )
@@ -28,7 +29,14 @@ func (s *Server) registerBridge(r chi.Router) {
 	r.Post("/sso/issue", s.handleBridgeIssue)
 	r.Post("/sso/revoke", s.handleBridgeRevoke)
 	r.Get("/nodes", s.handleBridgeNodes)
+	r.Post("/nodes", s.handleBridgeCreateNode)
+	r.Put("/nodes/{id}", s.handleBridgeUpdateNode)
+	r.Post("/nodes/{id}/probe", s.handleProbeNode)
+	r.Post("/nodes/{id}/install-realm", s.handleInstallRealm)
 	r.Post("/enroll/ticket", s.handleBridgeEnroll)
+	r.Put("/enroll/ticket/{token}", s.handleBridgeUpdateTicket)
+	r.Get("/enroll/ticket/{token}", s.handleBridgeTicket)
+	s.registerBridgeAlerts(r)
 	r.Post("/nodes/{id}/reenroll", s.handleReenrollTicket)
 	r.Post("/nodes/{id}/install-agent", s.handleInstallAgent)
 	r.Post("/nodes/{id}/rename", s.handleBridgeRename)
@@ -160,8 +168,6 @@ func (s *Server) handleBridgeNodes(w http.ResponseWriter, r *http.Request) {
 		singBoxCount[u.NodeID]++
 	}
 
-	// Keep the projection explicit: a future field on model.Node must not
-	// silently become part of the bridge response.
 	out := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
 		agent := agents[n.ID]
@@ -169,20 +175,133 @@ func (s *Server) handleBridgeNodes(w http.ResponseWriter, r *http.Request) {
 		if agent != nil {
 			version = agent.Version
 		}
-		out = append(out, map[string]any{
-			"id": n.ID, "name": n.Name, "host": n.Host,
-			"ipv6_address": n.IPv6Address, "ipv6_entry": n.IPv6Entry,
-			"ssh_port": n.SSHPort, "ssh_user": n.SSHUser, "via_node_id": n.ViaNodeID,
-			"port_start": n.PortStart, "port_end": n.PortEnd, "status": n.Status,
-			"os_id": n.OSID, "arch": n.Arch, "init_system": n.InitSystem,
-			"realm_version": n.RealmVersion, "udp_capable": n.UDPCapable,
-			"ipv6_capable": n.IPv6Capable, "last_seen": n.LastSeen,
-			"route_count": routeCount[n.ID], "singbox_count": singBoxCount[n.ID],
-			"agent_installed": agent != nil, "agent_online": agent != nil && agent.Online,
-			"agent_version": version,
-		})
+		item := bridgeNode(n)
+		item["route_count"], item["singbox_count"] = routeCount[n.ID], singBoxCount[n.ID]
+		item["agent_installed"] = agent != nil
+		item["agent_online"] = agent != nil && agent.Online
+		item["agent_version"] = version
+		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"public_url": s.externalBaseURL(r), "nodes": out})
+}
+
+// Only explicitly listed fields may cross the bridge, even as model.Node grows.
+func bridgeNode(n *model.Node) map[string]any {
+	return map[string]any{
+		"id": n.ID, "name": n.Name, "host": n.Host,
+		"auth_type": n.AuthType, "skip_udp_probe": n.SkipUDPProbe,
+		"ipv6_address": n.IPv6Address, "ipv6_entry": n.IPv6Entry,
+		"ssh_port": n.SSHPort, "ssh_user": n.SSHUser, "via_node_id": n.ViaNodeID,
+		"port_start": n.PortStart, "port_end": n.PortEnd, "status": n.Status,
+		"os_id": n.OSID, "arch": n.Arch, "init_system": n.InitSystem,
+		"realm_version": n.RealmVersion, "udp_capable": n.UDPCapable,
+		"ipv6_capable": n.IPv6Capable, "last_seen": n.LastSeen,
+	}
+}
+
+func (s *Server) handleBridgeCreateNode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		service.NodeInput
+		InstallAgent bool   `json:"install_agent"`
+		PulseCommand string `json:"pulse_command"`
+		BaseURL      string `json:"base_url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.PortStart == 0 && req.PortEnd == 0 {
+		req.PortStart, req.PortEnd = 10000, 65535
+	}
+	if req.SSHPort == 0 {
+		req.SSHPort = 22
+	}
+	if req.SSHUser == "" {
+		req.SSHUser = "root"
+	}
+	ctx := r.Context()
+	node, err := s.svc.CreateNode(ctx, req.NodeInput)
+	if err != nil {
+		writeError(w, statusForError(err), err.Error())
+		return
+	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 45*time.Second)
+	probe, err := s.svc.ProbeNode(probeCtx, node.ID)
+	cancelProbe()
+	if err != nil {
+		message := "SSH probe failed: " + err.Error()
+		if cleanupErr := s.svc.Store().DeleteNode(context.Background(), node.ID); cleanupErr != nil {
+			message += "; failed to remove node " + strconv.FormatInt(node.ID, 10) + ": " + cleanupErr.Error()
+		}
+		writeError(w, http.StatusBadGateway, message)
+		return
+	}
+	s.audit(r, "node.bridge_create", node.Name, node.Addr())
+
+	// The probe persisted newly discovered capabilities. Return those values
+	// even when either optional installer fails.
+	node, err = s.svc.Store().NodeByID(ctx, node.ID)
+	if err != nil {
+		writeError(w, statusForError(err), err.Error())
+		return
+	}
+	var agentConnected, pulseInstalled bool
+	var agentWarning, pulseError string
+	if req.InstallAgent {
+		agentCtx, cancelAgent := context.WithTimeout(ctx, 90*time.Second)
+		result, err := s.svc.InstallAgent(agentCtx, s.bridgeBaseURL(r, req.BaseURL), node.ID)
+		cancelAgent()
+		if err != nil {
+			agentWarning = err.Error()
+		} else {
+			agentConnected = result.Connected
+		}
+	}
+	if strings.TrimSpace(req.PulseCommand) != "" {
+		cmdCtx, cancelCommand := context.WithTimeout(ctx, 90*time.Second)
+		_, err := s.svc.RunNodeCommand(cmdCtx, node.ID, req.PulseCommand)
+		cancelCommand()
+		pulseInstalled = err == nil
+		if err != nil {
+			pulseError = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"node": bridgeNode(node), "probe": probe,
+		"agent_connected": agentConnected, "agent_warning": agentWarning,
+		"pulse_installed": pulseInstalled, "pulse_error": pulseError,
+	})
+}
+
+func (s *Server) handleBridgeUpdateNode(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	node, err := s.svc.Store().NodeByID(ctx, id)
+	if err != nil {
+		writeError(w, statusForError(err), err.Error())
+		return
+	}
+	// Port-pool edits may omit connection settings. Explicit null still
+	// clears the jump host and explicit false still enables UDP probing.
+	in := service.NodeInput{
+		Host: node.Host, SSHPort: node.SSHPort, SSHUser: node.SSHUser,
+		ViaNodeID: node.ViaNodeID, SkipUDP: node.SkipUDPProbe, IPv6Entry: node.IPv6Entry,
+		PortStart: node.PortStart, PortEnd: node.PortEnd,
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	node, err = s.svc.UpdateNode(ctx, id, in)
+	if err != nil {
+		writeError(w, statusForError(err), err.Error())
+		return
+	}
+	s.audit(r, "node.bridge_update", node.Name, node.Addr())
+	writeJSON(w, http.StatusOK, map[string]any{"node": bridgeNode(node)})
 }
 
 type autoAgentEntry struct {
@@ -195,6 +314,10 @@ type autoAgentEntry struct {
 func (s *Server) rememberAutoAgentTicket(ticket *service.EnrollTicket, base string) {
 	s.autoAgentMu.Lock()
 	defer s.autoAgentMu.Unlock()
+	s.rememberAutoAgentTicketLocked(ticket.Token, ticket.ExpiresAt, base)
+}
+
+func (s *Server) rememberAutoAgentTicketLocked(token string, expires time.Time, base string) {
 	if s.autoAgentTickets == nil {
 		s.autoAgentTickets = make(map[string]autoAgentEntry)
 	}
@@ -204,7 +327,7 @@ func (s *Server) rememberAutoAgentTicket(ticket *service.EnrollTicket, base stri
 			delete(s.autoAgentTickets, token)
 		}
 	}
-	s.autoAgentTickets[ticket.Token] = autoAgentEntry{baseURL: base, expiresAt: ticket.ExpiresAt}
+	s.autoAgentTickets[token] = autoAgentEntry{baseURL: base, expiresAt: expires}
 }
 
 func (s *Server) takeAutoAgentTicket(token string) (autoAgentEntry, bool) {
@@ -215,9 +338,17 @@ func (s *Server) takeAutoAgentTicket(token string) (autoAgentEntry, bool) {
 	return entry, ok && entry.expiresAt.After(time.Now())
 }
 
+func (s *Server) bridgeBaseURL(r *http.Request, raw string) string {
+	if base := strings.TrimRight(trimmed(raw), "/"); base != "" {
+		return base
+	}
+	return s.externalBaseURL(r)
+}
+
 func (s *Server) handleBridgeEnroll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		service.EnrollRequest
+		AutoDetect   bool   `json:"auto_detect"`
 		InstallAgent bool   `json:"install_agent"`
 		BaseURL      string `json:"base_url"`
 	}
@@ -225,11 +356,12 @@ func (s *Server) handleBridgeEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	base := strings.TrimRight(trimmed(req.BaseURL), "/")
-	if base == "" {
-		base = s.externalBaseURL(r)
+	base := s.bridgeBaseURL(r, req.BaseURL)
+	create := s.svc.CreateEnrollTicket
+	if req.AutoDetect {
+		create = s.svc.CreateAutoEnrollTicket
 	}
-	ticket, err := s.svc.CreateEnrollTicket(r.Context(), base, req.EnrollRequest)
+	ticket, err := create(r.Context(), base, req.EnrollRequest)
 	if err != nil {
 		writeError(w, statusForError(err), err.Error())
 		return
@@ -239,6 +371,60 @@ func (s *Server) handleBridgeEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "enroll.ticket", req.Name, req.Host)
 	writeJSON(w, http.StatusCreated, ticket)
+}
+
+func (s *Server) handleBridgeTicket(w http.ResponseWriter, r *http.Request) {
+	t, err := s.svc.Store().EnrollTokenByValue(r.Context(), chi.URLParam(r, "token"))
+	if err != nil {
+		writeError(w, statusForError(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": t.Token, "used": t.UsedAt != nil, "node_id": t.NodeID,
+		"expired": t.UsedAt == nil && !t.Usable(time.Now().UTC()),
+	})
+}
+
+func (s *Server) handleBridgeUpdateTicket(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		service.EnrollRequest
+		InstallAgent *bool  `json:"install_agent"`
+		BaseURL      string `json:"base_url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	token := chi.URLParam(r, "token")
+	if err := s.updateBridgeTicket(r.Context(), token, req.EnrollRequest, req.InstallAgent, s.bridgeBaseURL(r, req.BaseURL)); err != nil {
+		writeError(w, statusForError(err), err.Error())
+		return
+	}
+	s.audit(r, "enroll.ticket_update", req.Name, req.Host)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) updateBridgeTicket(ctx context.Context, token string, req service.EnrollRequest, install *bool, base string) error {
+	if install == nil {
+		return s.svc.UpdateAutoEnrollTicket(ctx, token, req)
+	}
+	// A reporting node must not consume the old installation preference
+	// between the database update and its matching in-memory change.
+	s.autoAgentMu.Lock()
+	defer s.autoAgentMu.Unlock()
+	t, err := s.svc.Store().EnrollTokenByValue(ctx, token)
+	if err != nil {
+		return err
+	}
+	if err := s.svc.UpdateAutoEnrollTicket(ctx, token, req); err != nil {
+		return err
+	}
+	if *install {
+		s.rememberAutoAgentTicketLocked(token, t.ExpiresAt, base)
+	} else {
+		delete(s.autoAgentTickets, token)
+	}
+	return nil
 }
 
 func (s *Server) handleBridgeRename(w http.ResponseWriter, r *http.Request) {

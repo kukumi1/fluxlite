@@ -593,6 +593,9 @@ func (s *Server) handleRouteTraffic(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 && r.Context().Value(bridgeActorKey) == true {
+		limit = 200
+	}
 	entries, err := s.svc.Store().ListAudit(r.Context(), limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -106,6 +106,19 @@ func validTelegramPanelURL(raw string) bool {
 
 var telegramTokenPattern = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]{20,}$`)
 
+func verifyTelegramBot(ctx context.Context, token string) (string, error) {
+	if !telegramTokenPattern.MatchString(token) {
+		return "", errors.New("Bot Token 格式错误")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var me telegramBotUser
+	if telegramCall(ctx, token, "getMe", map[string]any{}, &me) != nil || !me.IsBot || me.Username == "" {
+		return "", errors.New("无法验证 Bot Token，请检查 Token 和网络")
+	}
+	return me.Username, nil
+}
+
 func (s *Server) telegramCredentials(w http.ResponseWriter, r *http.Request, password, code string) bool {
 	origin := r.Header.Get("Origin")
 	if origin != "" {
@@ -172,19 +185,9 @@ func (s *Server) handleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 		c.PanelURL = strings.TrimRight(req.PanelURL, "/")
 	}
 	if req.Token != "" {
-		if !telegramTokenPattern.MatchString(req.Token) {
-			writeError(w, 400, "Bot Token 格式错误")
-			return
-		}
-		var me struct {
-			ID       int64  `json:"id"`
-			IsBot    bool   `json:"is_bot"`
-			Username string `json:"username"`
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		if telegramCall(ctx, req.Token, "getMe", map[string]any{}, &me) != nil || !me.IsBot || me.Username == "" {
-			writeError(w, 400, "无法验证 Bot Token，请检查 Token 和网络")
+		username, err := verifyTelegramBot(r.Context(), req.Token)
+		if err != nil {
+			writeError(w, 400, err.Error())
 			return
 		}
 		if c.Token != req.Token {
@@ -193,7 +196,7 @@ func (s *Server) handleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 			c.Offset = 0
 		}
 		c.Token = req.Token
-		c.BotUsername = me.Username
+		c.BotUsername = username
 	}
 	if c.Enabled && (c.Token == "" || c.PanelURL == "") {
 		writeError(w, 400, "启用前请配置 Bot Token 和面板地址")

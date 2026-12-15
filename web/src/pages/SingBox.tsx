@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, CircleMinus, CirclePlus, Clock, Gauge, Info, Network, Pencil, Plus, QrCode, RefreshCw, RotateCcw, ScanSearch, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
-import { api, type Node, type SingBoxDiscovery, type SingBoxPortMove, type SingBoxUser, type SingBoxUserInput } from "../api";
+import { api, isEmbedMode, type Node, type SingBoxDiscovery, type SingBoxPortMove, type SingBoxUser, type SingBoxUserInput } from "../api";
 import { CopyButton } from "../components/CopyButton";
 import { DateField } from "../components/DateField";
+import { PulseNodesButton } from "../components/EmptyState";
 import { Flag } from "../components/Flag";
 import { ListToolbar } from "../components/ListToolbar";
 import { PageHeader } from "../components/PageHeader";
@@ -469,13 +470,14 @@ export function SingBox() {
     { value: "expired", label: "已过期", count: countOf("expired"), tone: "err" as const },
   ].filter((option) => option.value === "all" || option.value === "running" || option.count > 0 || option.value === filter);
   const shownManaged = managedUsers.filter(matches);
+  const needsMachine = isEmbedMode() && nodes.length === 0;
   const expiringSoon = managedUsers.filter((user) => hasExpiry(user.expires_at) && new Date(user.expires_at).getTime() > Date.now() && new Date(user.expires_at).getTime() - Date.now() <= EXPIRING_WITHIN).length;
 
   return (
     <div className="management-page singbox-management">
       <PageHeader title="节点" actions={<>
         {managedUsers.length > 0 && <ViewSwitch view={view} onChange={chooseView} />}
-        <button className="btn primary" onClick={() => { setError(""); setCreating(true); }}><Plus size={15} />创建节点</button>
+        <button className="btn primary" disabled={needsMachine} onClick={() => { setError(""); setCreating(true); }}><Plus size={15} />创建节点</button>
       </>} />
       {error && !creating && !editUser && !quotaDialog && <Banner kind="err">{error}</Banner>}
       {notice && <Banner kind="ok">{notice}</Banner>}
@@ -511,7 +513,9 @@ export function SingBox() {
                 {shownManaged.map(managedRow)}
               </div>
             : <div className={`sb-grid${view === "compact" ? " dense" : ""}`}>{shownManaged.map(managedCard)}</div>
-          : <p className="sb-empty">{managedUsers.length ? "没有符合筛选条件的节点。" : "还没有节点，点右上角「创建节点」部署第一个。"}</p>}
+          : needsMachine
+            ? <div className="sb-empty"><p>先在机器列表添加机器并开启转发，再来创建节点。</p><PulseNodesButton /></div>
+            : <p className="sb-empty">{managedUsers.length ? "没有符合筛选条件的节点。" : "还没有节点，点右上角「创建节点」部署第一个。"}</p>}
       </section>
 
       <section className="sb-section">

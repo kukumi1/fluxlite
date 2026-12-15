@@ -225,9 +225,17 @@ fi
 # ---------- 上报 ----------
 step 6/6 "向面板注册"
 
+SSH_PORT_VAL="$( (sshd -T 2>/dev/null || /usr/sbin/sshd -T 2>/dev/null) | awk 'tolower($1)=="port"{print $2; exit}')"
+if [ -z "$SSH_PORT_VAL" ] && [ -r "$SSHD_CONF" ]; then
+    SSH_PORT_VAL="$(awk 'tolower($1)=="port" && $2 ~ /^[0-9]+$/ {print $2; exit}' "$SSHD_CONF")"
+fi
+# JSON 整数不能有前导零。
+SSH_PORT_VAL="$(printf '%s\n' "$SSH_PORT_VAL" | awk '
+    /^[0-9]+$/ && $0+0 >= 1 && $0+0 <= 65535 { print $0+0; exit }
+    { print 22; exit }')"
 HOSTNAME_VAL="$(hostname 2>/dev/null || echo unknown)"
-PAYLOAD="$(printf '{"token":"%s","arch":"%s","os_id":"%s","init_system":"%s","realm_version":"%s","hostname":"%s"}' \
-    "$TOKEN" "$ARCH" "$OSID" "$INIT" "$REALM_VER" "$HOSTNAME_VAL")"
+PAYLOAD="$(printf '{"token":"%s","arch":"%s","os_id":"%s","init_system":"%s","realm_version":"%s","hostname":"%s","ssh_port":%s}' \
+    "$TOKEN" "$ARCH" "$OSID" "$INIT" "$REALM_VER" "$HOSTNAME_VAL" "$SSH_PORT_VAL")"
 
 RESP="$(http_post "$PANEL/api/enroll/report" "$PAYLOAD")" || die "上报失败，请检查网络与令牌有效期"
 

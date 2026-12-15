@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -107,6 +108,11 @@ func (s *Server) handleEnrollReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.Trim(r.RemoteAddr, "[]")
+	}
+	report.RemoteIP = host
 	outcome, err := s.svc.CompleteEnroll(r.Context(), report)
 	if err != nil {
 		writeError(w, statusForError(err), err.Error())

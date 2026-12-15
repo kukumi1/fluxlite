@@ -484,10 +484,14 @@ export function isTelegramMode(): boolean {
   return typeof window !== "undefined" && /^\/telegram\/?$/.test(window.location.pathname);
 }
 
-const embedded = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("embed") === "1";
+const embedded = typeof window !== "undefined" && !isTelegramMode() && new URLSearchParams(window.location.search).get("embed") === "1";
 
 export function isEmbedMode(): boolean {
   return embedded;
+}
+
+export function openPulseNodes() {
+  window.parent.postMessage({ type: "pulse:open-nodes" }, window.location.origin);
 }
 
 export function isSubpathMount(): boolean {

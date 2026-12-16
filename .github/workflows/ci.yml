@@ -90,6 +90,9 @@ jobs:
             checksums.txt
             install.sh
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -100,9 +103,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prepare multi-arch release Dockerfile
+      - name: Prepare multi-arch Docker context
         run: |
-          cat > Dockerfile.release <<'EOF'
+          mkdir -p docker-ctx
+          cp fluxlited-linux-amd64 fluxlited-linux-arm64 docker-entrypoint.sh docker-ctx/
+          cat > docker-ctx/Dockerfile <<'EOF'
           FROM alpine:3.21
           ARG TARGETARCH
           RUN apk add --no-cache ca-certificates tzdata \
@@ -120,8 +125,7 @@ jobs:
       - name: Build and push multi-arch GHCR image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: Dockerfile.release
+          context: docker-ctx
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |

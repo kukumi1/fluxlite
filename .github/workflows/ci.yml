@@ -12,6 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Lint deployment shell scripts
+        run: |
+          sh -n install.sh
+          sh -n docker-entrypoint.sh
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -42,6 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +65,7 @@ jobs:
         with:
           go-version: "1.25"
 
-      - name: Cross compile
+      - name: Cross compile static binaries
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           # Agents first: the panel embeds them and keeps nodes at its version.
@@ -69,15 +75,71 @@ jobs:
               -o "internal/agentbin/dist/fluxlite-agent-linux-$arch" ./cmd/fluxlite-agent
           done
           for arch in amd64 arm64; do
-            GOOS=linux GOARCH=$arch go build -trimpath \
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
               -ldflags="-s -w -X main.version=$VERSION" \
               -o "fluxlited-linux-$arch" ./cmd/fluxlited
           done
           sha256sum fluxlited-linux-* > checksums.txt
 
-      - uses: softprops/action-gh-release@v2
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             fluxlited-linux-amd64
             fluxlited-linux-arm64
             checksums.txt
+            install.sh
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare multi-arch release Dockerfile
+        run: |
+          cat > Dockerfile.release <<'EOF'
+          FROM alpine:3.21
+          ARG TARGETARCH
+          RUN apk add --no-cache ca-certificates tzdata \
+           && mkdir -p /etc/fluxlite /var/lib/fluxlite \
+           && chmod 700 /etc/fluxlite /var/lib/fluxlite
+          COPY fluxlited-linux-${TARGETARCH} /usr/local/bin/fluxlited
+          COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+          RUN chmod 755 /usr/local/bin/fluxlited /usr/local/bin/docker-entrypoint.sh
+          EXPOSE 7800
+          HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+            CMD sh -c 'port="${FLUXLITE_LISTEN:-0.0.0.0:7800}"; port="${port##*:}"; wget -qO /dev/null "http://127.0.0.1:${port}/api/setup/status" || exit 1'
+          ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+          EOF
+
+      - name: Build and push multi-arch GHCR image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/fluxlite:latest
+            ghcr.io/${{ github.repository_owner }}/fluxlite:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Keep only the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          old_ids="$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name != \"${CURRENT_TAG}\") | .id")"
+          for id in $old_ids; do
+            echo "Pruning older GitHub Release id=${id}"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/${id}"
+          done

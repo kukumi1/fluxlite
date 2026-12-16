@@ -1,0 +1,19 @@
+services:
+  fluxlite:
+    image: ghcr.io/kukumi1/fluxlite:latest
+    container_name: fluxlite
+    restart: unless-stopped
+    # 默认仅绑定宿主机 127.0.0.1:7800（推荐配合 Caddy / Nginx 反代 HTTPS，或通过 SSH 隧道访问）。
+    # 如需直接暴露端口到公网，可改为 "7800:7800"；若未配置 HTTPS 而通过 http://IP:7800 明文登录，需开启下方 FLUXLITE_INSECURE_COOKIES。
+    ports:
+      - "127.0.0.1:7800:7800"
+    environment:
+      TZ: Asia/Shanghai
+      FLUXLITE_LISTEN: "0.0.0.0:7800"
+      FLUXLITE_MASTER_KEY_FILE: "/etc/fluxlite/master.key"
+      # FLUXLITE_INSECURE_COOKIES: "false"
+    volumes:
+      - ./config:/etc/fluxlite
+      - ./data:/var/lib/fluxlite
+    security_opt:
+      - no-new-privileges:true

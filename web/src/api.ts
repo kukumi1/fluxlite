@@ -485,9 +485,14 @@ export function isTelegramMode(): boolean {
 }
 
 const embedded = typeof window !== "undefined" && !isTelegramMode() && new URLSearchParams(window.location.search).get("embed") === "1";
+const embeddedBrand = typeof window !== "undefined" ? (new URLSearchParams(window.location.search).get("brand")?.trim() || "CONTROL PANEL") : "CONTROL PANEL";
 
 export function isEmbedMode(): boolean {
   return embedded;
+}
+
+export function embedBrand(): string {
+  return embeddedBrand;
 }
 
 export function openPulseNodes() {

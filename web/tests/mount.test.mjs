@@ -57,11 +57,14 @@ test("a successful /me publishes the public origin only for external links", asy
 
 test("embed mode remains fixed when the parent edits query parameters", async (t) => {
   browser(t, "https://panel.example/fl/?embed=1&tab=console&node=64");
-  const { isEmbedMode } = await import("../src/api.ts?embedded");
+  const { embedBrand, isEmbedMode } = await import("../src/api.ts?embedded");
   assert.equal(isEmbedMode(), true);
+  assert.equal(embedBrand(), "CONTROL PANEL");
   window.location.search = "";
   assert.equal(isEmbedMode(), true);
   assert.equal((await import("../src/api.ts?standalone")).isEmbedMode(), false);
+  browser(t, "https://panel.example/fl/?embed=1&brand=Custom%20Console");
+  assert.equal((await import("../src/api.ts?custom-brand")).embedBrand(), "Custom Console");
 });
 
 test("the Mini App keeps its own machine tab even with the embed query flag", async (t) => {

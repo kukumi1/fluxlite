@@ -102,7 +102,21 @@ cat /proc/sys/net/ipv6/bindv6only     # 必须是 0
 
 ## 升级面板
 
-版本是单个静态二进制，替换重启即可。数据库迁移在启动时自动执行；密码找回通过末尾追加的 schema 44 迁移创建 `user_recovery` 表，已有账号默认不启用找回。
+版本是单个静态二进制，数据库迁移在启动时自动执行；密码找回通过末尾追加的 schema 44 迁移创建 `user_recovery` 表，已有账号默认不启用找回。
+
+- **一键脚本部署的环境**：直接重跑同一条安装命令，脚本会自动校验最新 Release、在数据目录留存当日数据库备份、保留原有配置与密钥并重启服务：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kukumi1/fluxlite/main/install.sh | sudo sh
+```
+
+- **Docker Compose 部署的环境**：拉取最新镜像并重建容器即可（无需特权，挂载卷内的密钥与数据库自动保留）：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+- **手动替换二进制的环境**：
 
 ```bash
 # 建议先备份数据库

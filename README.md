@@ -43,9 +43,53 @@ Go 单二进制内嵌前端，专注 SSH 纳管（可选轻量 Agent 实时监�
 
 ## 🚀 快速部署
 
-### 1. 安装并启动面板
+面板控制端仅负责 Web 界面、SQLite 存储与纯 Go SSH 远程编排，**不在面板本机改动防火墙或内核**，因此既可一键安装为系统服务，也可以零特权运行在普通 Docker 容器中。
 
-从 [Releases](https://github.com/kukumi1/fluxlite/releases) 下载对应架构（`amd64` / `arm64`）的二进制文件并启动：
+### 方式一：单行脚本一键部署（Linux `amd64` / `arm64`）
+
+自动识别系统架构（`systemd` / Alpine `OpenRC`）、下载最新 Release 并校验 `SHA-256`、生成 `/etc/fluxlite/master.key` 主密钥并启动开机自启服务：
+
+```bash
+# 默认监听本机 127.0.0.1:7800（适合已有 Nginx / Caddy 反代，或通过 SSH 隧道访问）
+curl -fsSL https://raw.githubusercontent.com/kukumi1/fluxlite/main/install.sh | sudo sh
+
+# 或：传入已解析到本机的域名，自动安装/配置 Caddy 并开启 HTTPS 证书
+curl -fsSL https://raw.githubusercontent.com/kukumi1/fluxlite/main/install.sh | sudo sh -s -- --domain panel.example.com
+```
+
+- **一键无损升级**：重新执行上面同一条安装命令即可自动备份当日数据库、保留原配置与密钥并升级重启。
+- **状态与卸载**：查看状态附加 `--status`；卸载服务附加 `--uninstall`（默认保留密钥与数据库，连同数据彻底清除附加 `--uninstall --purge`）。
+- **首次登录**：浏览器打开面板创建管理员账号，并**务必离线备份 `/etc/fluxlite/master.key`**。
+
+### 方式二：Docker / Docker Compose 一键部署（零特权容器）
+
+无需 `--privileged`、`NET_ADMIN` 或 `host` 网络模式，首次启动会自动生成并持久化主密钥：
+
+```bash
+# 单行 Docker 启动（默认绑定本机 127.0.0.1:7800，主密钥自动保存在挂载卷内）
+docker run -d --name fluxlite --restart unless-stopped \
+  -p 127.0.0.1:7800:7800 \
+  -v "$(pwd)/fluxlite-config:/etc/fluxlite" \
+  -v "$(pwd)/fluxlite-data:/var/lib/fluxlite" \
+  ghcr.io/kukumi1/fluxlite:latest
+```
+
+或使用 [`docker-compose.yml`](docker-compose.yml) 一键启动：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/kukumi1/fluxlite/main/docker-compose.yml
+docker compose up -d
+```
+
+- 不配 HTTPS 反代时，可在本地通过 SSH 隧道安全打开：`ssh -L 7800:127.0.0.1:7800 root@PANEL_HOST`，随后访问 `http://127.0.0.1:7800`。
+- 若仅在内网通过明文 `http://IP:7800` 直连测试，可将端口映射改为 `7800:7800` 并添加环境变量 `-e FLUXLITE_INSECURE_COOKIES=true`（公网生产环境请务必配置 HTTPS 反代）。
+
+<details>
+<summary>📦 手动二进制安装与命令行参数说明</summary>
+
+<br />
+
+从 [Releases](https://github.com/kukumi1/fluxlite/releases) 下载对应架构（`amd64` / `arm64`）的静态二进制文件并启动：
 
 ```bash
 install -m 755 fluxlited-linux-arm64 /usr/local/bin/fluxlited
@@ -54,15 +98,6 @@ mkdir -p /var/lib/fluxlite
 /usr/local/bin/fluxlited --listen 127.0.0.1:7800 --data /var/lib/fluxlite
 ```
 
-- 面板默认仅监听 `127.0.0.1:7800`，生产环境建议配置 `systemd` 并使用 Caddy / Nginx 反代 HTTPS。
-- 不开放公网时，可通过 SSH 隧道在本地访问：`ssh -L 7800:127.0.0.1:7800 root@PANEL_HOST`。
-- 首次打开面板创建管理员账号，之后在 **机器** 页面使用一键命令纳管节点，或在 **链路 / 节点** 页面创建转发与用户节点。
-
-<details>
-<summary>⚙️ 命令行参数与环境变量说明</summary>
-
-<br />
-
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:7800` | HTTP 监听地址 |
@@ -70,11 +105,11 @@ mkdir -p /var/lib/fluxlite
 | `--reconcile-interval` | `5m` | 节点探测与配置漂移巡检间隔 |
 | `--sample-interval` | `10s` | 节点指标与存活状态采样间隔 |
 | `--traffic-interval` | `20s` | 流量计数采集间隔 |
-| `--insecure-cookies` | `false` | 仅本地开发允许明文 HTTP Cookie |
+| `--insecure-cookies` | `false` | 仅本地或内网测试允许明文 HTTP Cookie |
 | `--genkey` | — | 生成 32 字节 hex 主密钥并退出 |
 | `--version` | — | 输出版本号并退出 |
 
-主密钥需通过环境变量提供（二选一）：
+主密钥需通过环境变量提供（二选一，使用一键脚本或官方 Docker 镜像时会自动生成并持久化）：
 
 ```text
 FLUXLITE_MASTER_KEY       # 32 字节 hex
@@ -83,7 +118,7 @@ FLUXLITE_MASTER_KEY_FILE  # 推荐，指向包含 32 字节 hex 密钥的文件
 
 </details>
 
-### 2. 从源码构建
+### 方式三：从源码构建
 
 需要 Go `1.25+` 与 Node.js `22+`：
 
